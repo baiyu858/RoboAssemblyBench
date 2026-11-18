@@ -278,12 +278,18 @@ profiles:
         '1': [-0.04, 0.0012658, 0.035]
         '4': [0.04, 0.0012658, 0.035]
       physical_move_pad_centers_m:
+        # The converted white grasp used 168 mm, placing the native pads on
+        # the tail's upper edge. Calibrate the contact plane at this jaw width.
+        '0': 0.157
         '1': 0.163
         '3': 0.143
         '4': 0.163
       # Move along the tilted part's long axis to its exposed end. Both
       # grasp transforms and all pickup/carry targets use the same offset.
       physical_move_grasp_center_offsets_m:
+        # Keep the finite pad footprint on the exposed tail after lowering
+        # its object-frame contact height; do not obstruct the green groove.
+        '0': [0.0, 0.004, 0.0]
         '3': [0.020, 0.0, 0.0]
       physical_move_close_force_min_n:
         '1': 6.0
@@ -432,6 +438,22 @@ profiles:
           backend: native_contact_insertion
           checkpoint: checkpoints/plumbers_block/part0_physical_rl/policy.pt
           checkpoint_sha256: cb50cfd29b6999866c1c2ec0792010fafdb7cee76c6207594bab8b7b9cf838f9
+          torque_soft_limit: 0.8  # Unload before the original 2 N m hard stop.
+          torque_relief: true
+          # Measure the actual white Y axis at both faces of the green
+          # groove. Mesh radii are 24.75 / 25.00 mm. A tilted grasp must align
+          # before either nominal guidance or the residual can feed forward.
+          axis_alignment:
+            shaft_origin_m: [0.0, 0.0, 0.0519084]
+            shaft_axis: [0.0, 1.0, 0.0]
+            radial_clearance_m: 0.00025
+            margin_m: 0.00002
+            linear_speed: 0.002
+            angular_speed: 0.04
+            keep_grip_direction: true
+            sections:
+              - {object: fabrica_plumbers_block_2, center_m: [0.0, -0.0187342, 0.0519084], axis: [0.0, 1.0, 0.0]}
+              - {object: fabrica_plumbers_block_2, center_m: [0.0, 0.0212658, 0.0519084], axis: [0.0, 1.0, 0.0]}
           entry_waypoint: 1
           timeout_steps: 6000
           # Released white-part acceptance only. Held seating and grasp-slip
@@ -516,3 +538,25 @@ profiles:
   layout_001:
     extends_profile: rl_marked_layout
     task_name: fabrica_plumbers_block_ur5e_staged_layout_001
+  layout_002:
+    extends_profile: layout_001
+    task_name: fabrica_plumbers_block_ur5e_staged_layout_002
+    fabrica_canonical:
+      # Rotate about the fixture bounding-box centre, preserving its location
+      # and every part's relative fixture pose. Do not rotate individual parts.
+      pickup_yaw_candidates_degrees: [90.0]
+      # The nominal base pinch is already centred. Do not add an automatic
+      # lateral correction during its initial close; retain every force gate.
+      physical_pickup_close_recenter_enabled:
+        '2': false
+      # Red cross in the requested top-view reference; keep the assembled base
+      # upright and all relative mating targets in the same assembly frame.
+      assembly_origin: [0.650, -0.100, 0.0125]
+      assembly_orientation: [1.0, 0.0, 0.0, 0.0]
+    collection:
+      layout_seeds: [20261118]
+    metadata:
+      layout_id: layout_002
+      layout_preset: pickup_yaw90_same_center_and_assembly
+      layout_validation: full_assembly_passed_single_seed
+      layout_validation_run: plumbers_layout002_yaw90_full_20261117_145833

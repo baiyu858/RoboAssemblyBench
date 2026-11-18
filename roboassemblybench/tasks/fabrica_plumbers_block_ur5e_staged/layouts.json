@@ -288,6 +288,250 @@
         "latest_code_full_rollout": true,
         "historical_spec_path": "/home/baiyu24/model/InternUtopia/roboassemblybench/tasks/fabrica_plumbers_block_ur5e_staged/recipe.yaml@rl_marked_layout"
       }
+    },
+    "layout_002": {
+      "recipe": "fabrica_plumbers_block_ur5e_staged@layout_002",
+      "seed": 20261118,
+      "layout_seed": 20261118,
+      "scene_profile": "taoyuan_grscenes_tabletop",
+      "pickup_origin_scene_m": [
+        0.289,
+        -0.342,
+        0.0125
+      ],
+      "assembly_origin_scene_m": [
+        0.65,
+        -0.1,
+        0.0125
+      ],
+      "pickup_yaw_degrees": 90.0,
+      "assembly_origin_world_m": [
+        0.65,
+        -0.1,
+        1.0025
+      ],
+      "fixture_prim_origin_world_m": [
+        0.489,
+        -0.14200000000000004,
+        1.0025
+      ],
+      "fixture_orientation_wxyz": [
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865475
+      ],
+      "fixture_bbox_center_world_m": [
+        0.289,
+        -0.14200000000000002,
+        1.025
+      ],
+      "initial_parts_world": {
+        "fabrica_plumbers_block_0": {
+          "position": [
+            0.38495601057222095,
+            -0.11199993999999998,
+            1.0046286057452174
+          ],
+          "orientation_wxyz": [
+            -0.681767332005057,
+            -0.18759878733804825,
+            0.18759878733804827,
+            0.6817673320050571
+          ]
+        },
+        "fabrica_plumbers_block_1": {
+          "position": [
+            0.21837691760347766,
+            -0.17952406589684777,
+            0.9682780577539771
+          ],
+          "orientation_wxyz": [
+            0.0010798734960336676,
+            -0.06410263883506204,
+            -6.93654445550751e-05,
+            0.9979427241861376
+          ]
+        },
+        "fabrica_plumbers_block_2": {
+          "position": [
+            0.32385154215119694,
+            -0.17462726,
+            1.0755490296267955
+          ],
+          "orientation_wxyz": [
+            0.8734393202072758,
+            8.326672684688674e-17,
+            0.4869330076261538,
+            -4.440892098500626e-16
+          ]
+        },
+        "fabrica_plumbers_block_3": {
+          "position": [
+            0.20402376093438268,
+            -0.11209565999999996,
+            0.9840184342163024
+          ],
+          "orientation_wxyz": [
+            -1.665334536937735e-16,
+            0.3072942385499222,
+            0.0,
+            0.9516145495703728
+          ]
+        },
+        "fabrica_plumbers_block_4": {
+          "position": [
+            0.24656452328547016,
+            -0.17969720164187947,
+            0.9785133676932853
+          ],
+          "orientation_wxyz": [
+            0.001079873496033501,
+            -0.06410263883506193,
+            -6.93654445550751e-05,
+            0.9979427241861375
+          ]
+        }
+      },
+      "position_randomization_ranges_m": {
+        "x": [
+          0.0,
+          0.0
+        ],
+        "y": [
+          0.0,
+          0.0
+        ],
+        "z": [
+          0.0,
+          0.0
+        ]
+      },
+      "validation": {
+        "scope": "complete-flow success from normal initialization; canonical layout_002 uses the same 90-degree geometry and controls as this historical run",
+        "status": "passed",
+        "success": true,
+        "full_assembly_completed": true,
+        "latest_code_full_rollout": true,
+        "run_directory": "outputs/plumbers_layout002_yaw90_full_20261117_145833",
+        "historical_recipe": "fabrica_plumbers_block_ur5e_staged@layout_002_yaw90",
+        "steps": 67960,
+        "phase_count": 105,
+        "completed_phase_count": 105,
+        "wall_seconds": 3969.771740213968,
+        "simulated_seconds": 283.1666666666667,
+        "both_arms_home_phase_passed": true,
+        "final_unloaded_settle_passed": true,
+        "source_unchanged_during_run": true,
+        "video_frames": 2831,
+        "video_fps": 10,
+        "video_duration_seconds": 283.1,
+        "video_full_decode_passed": true,
+        "canonical_control_equivalence_verified": true,
+        "canonical_control_equivalence_report": "outputs/layout002_consolidation_20261117_170409/verification.json"
+      },
+      "preview_image": "../../../docs/figures/plumbers_block/layout_002.png",
+      "validation_history": [
+        {
+          "scope": "full-flow attempt from normal initialization, terminated at actual controller failure",
+          "status": "failed",
+          "success": false,
+          "full_assembly_completed": false,
+          "latest_code_full_rollout": true,
+          "run_directory": "outputs/plumbers_layout002_full_20261115_131201",
+          "steps": 2343,
+          "stopping_step": 2342,
+          "stopping_phase": "base_2_lift",
+          "terminal_reason": "local-skill-failure:loaded_force_recovery_timeout",
+          "phase_count": 105,
+          "wall_seconds": 150.04943237209227,
+          "simulated_seconds": 9.7625,
+          "source_unchanged_during_run": true,
+          "insertion_rl_reached": false,
+          "source_provenance_file": "outputs/plumbers_layout002_full_20261115_131201/source_provenance.json",
+          "pickup_yaw_degrees": 0.0
+        },
+        {
+          "scope": "complete-flow attempt from normal initialization, terminated at white-part grasp rotation guard",
+          "status": "failed",
+          "success": false,
+          "full_assembly_completed": false,
+          "latest_code_full_rollout": true,
+          "run_directory": "outputs/plumbers_layout002_repaired_full_20261115_155624",
+          "steps": 25766,
+          "stopping_step": 25765,
+          "stopping_phase": "assemble_00_part_0_physical_rl",
+          "terminal_reason": "local-skill-failure:adapter_error:ValueError",
+          "phase_count": 105,
+          "completed_phase_count": 32,
+          "wall_seconds": 1330.263702446944,
+          "simulated_seconds": 107.35833333333333,
+          "source_unchanged_during_run": true,
+          "initial_base_pickup_repair_passed": true,
+          "stopping_cause": {
+            "guard": "orientation_slip",
+            "object": "fabrica_plumbers_block_0",
+            "orientation_slip_deg": 5.008188508709049,
+            "orientation_limit_deg": 5.000000000016245,
+            "translation_slip_mm": 1.000126997024147,
+            "translation_limit_mm": 3.0
+          },
+          "pickup_yaw_degrees": 0.0
+        },
+        {
+          "scope": "former zero-degree layout_002, full-flow attempt",
+          "pickup_yaw_degrees": 0.0,
+          "status": "failed",
+          "success": false,
+          "full_assembly_completed": false,
+          "run_directory": "outputs/plumbers_layout002_white_repaired_full_20261115_205151",
+          "steps": 36490,
+          "stopping_step": 36489,
+          "stopping_phase": "support_junction_cap_base_withdraw_low_flange",
+          "terminal_reason": "local-skill-failure:setup_object_moved",
+          "completed_phase_count": 60
+        }
+      ],
+      "historical_zero_degree_diagnosis": {
+        "report": "outputs/plumbers_layout002_grip_diagnosis_20261115_135403/diagnosis_results.json",
+        "root_cause": "single-contact automatic recenter overcorrects the zero-degree base grasp; closure and loaded-force requirements then conflict",
+        "original_failure_reproduced_exactly": true,
+        "single_factor_counterfactuals": [
+          "disable only base close recenter",
+          "reduce only base close recenter step from 0.2 mm to 0.025 mm"
+        ],
+        "counterfactuals_restore_hold_and_actual_lift": true,
+        "diagnostic_step_cap": 2700,
+        "production_controls_modified": false,
+        "full_assembly_validated_after_counterfactual": false,
+        "pickup_yaw_degrees": 0.0
+      },
+      "historical_zero_degree_repair": {
+        "configuration": {
+          "physical_pickup_close_recenter_enabled": {
+            "2": false
+          }
+        },
+        "applies_only_to": "base_2_close_and_attach.local_skill.close_gate_recenter_single_finger_contact",
+        "production_fix_applied": true,
+        "validation_scope": "initial base pickup, completed lift and transport departure, normal initialization, 3200-step budget",
+        "verification_passed": true,
+        "run_directory": "outputs/plumbers_layout002_pickup_repair_20261115_150001",
+        "base_lift_completed_step": 2727,
+        "last_lift_forces_N": [
+          10.88688233989201,
+          10.895025576386837
+        ],
+        "max_lift_translation_slip_m": 0.00016506906113109384,
+        "regression_passed": 333,
+        "full_assembly_completed": false,
+        "fine_step_trial": "outputs/plumbers_layout002_recenter_verified_20261115_145318",
+        "fine_step_trial_result": "Standalone 0.025 mm attempt still timed out; not used as production fix.",
+        "full_flow_initial_base_handling_passed": true,
+        "latest_full_run": "outputs/plumbers_layout002_repaired_full_20261115_155624",
+        "latest_full_failure": "white grasp rotation exceeded 5 degrees during RL insertion",
+        "pickup_yaw_degrees": 0.0
+      }
     }
   }
 }

@@ -14,7 +14,7 @@
 | `plumbers_block` | `fabrica_plumbers_block_ur5e_staged` | 5 |
 | `stool_circular` | `fabrica_stool_circular_ur5e_staged` | 9 |
 
-`plumbers_block` 的两套固定摆放现登记为 `@layout_000`（原始成功布局）和 `@layout_001`（本次新布局）。[布局说明与俯视对比图](docs/plumbers_block_layouts.md)提供坐标、成功记录、复现命令及本次只读测量、支撑精度和补夹控制修复；[布局登记表](roboassemblybench/tasks/fabrica_plumbers_block_ur5e_staged/layouts.json)保留可核对的初始零件位姿。
+`plumbers_block` 的三套固定摆放登记为 `@layout_000`（原始成功布局）、`@layout_001`（取料区和装配区平移）及 `@layout_002`（取料夹具与五件整体朝向 90°，装配目标上移）。`@layout_002` 已合并此前成功的 90° 配置，完成 105 阶段全流程装配、双臂回 home 与最终无夹持稳定检查。[布局说明与俯视图](docs/plumbers_block_layouts.md)提供坐标、成功记录和复现命令；[布局登记表](roboassemblybench/tasks/fabrica_plumbers_block_ur5e_staged/layouts.json)保留初始零件位姿和历史验证来源。
 
 > 仓库中仍有 `toolkits/factory_dual_franka_assembly/`、`build_dual_franka_assembly_*` 和内部 robot key `franka_left` / `franka_right`。这些是为旧数据和 API 保留的兼容名称，不代表当前机器人是 Franka。UR5e recipe 中的实际类型是 `UR5eRobot`，USD 是 UR5e + Robotiq 2F-85。不要在本分支的数据生产中使用 `*_franka_*` recipe 或脚本。
 

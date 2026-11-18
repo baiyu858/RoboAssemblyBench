@@ -210,6 +210,22 @@ def raise_plumbers_insertion_entries(task, spec):
         path[-1]['position'] = [a + float(distance) * d / length for a, d in zip(start, delta)]
 
 
+def _apply_pickup_close_recenter_settings(phases: list, spec: dict) -> None:
+    """Apply after support phases copy pickup templates, keeping regrasp unchanged."""
+    recenter = spec.get('physical_pickup_close_recenter_enabled', {})
+    if not isinstance(recenter, dict) or set(recenter) - {'0', '1', '2', '3', '4'}:
+        raise ValueError('physical_pickup_close_recenter_enabled must map plumbers part ids to booleans.')
+    if any(type(enabled) is not bool for enabled in recenter.values()):
+        raise ValueError('physical_pickup_close_recenter_enabled values must be explicit booleans.')
+    for phase in phases:
+        skill = phase.get('local_skill') or {}
+        if not phase['name'].startswith(('base_', 'assemble_')) or skill.get('name') != 'ur5e_close_gripper':
+            continue
+        part_id = str(skill.get('object', '')).removeprefix('fabrica_plumbers_block_')
+        if part_id in recenter:
+            skill['close_gate_recenter_single_finger_contact'] = recenter[part_id]
+
+
 def _pickup_close_settings(spec: dict, part_id: str) -> dict:
     settings = {}
     clearance = spec.get('physical_pickup_fixture_clearance', {}).get(part_id)
@@ -676,6 +692,7 @@ def apply_plumbers_physics(phases: list[dict], *, success: list[dict], spec: dic
     from roboassemblybench.core.plumbers_release import apply_pin_release_sequence
 
     apply_pin_release_sequence(result, spec=spec)
+    _apply_pickup_close_recenter_settings(result, spec)
     result[-1]['physical_unloaded_verification'] = True
     idle_robot = str(spec.get('assembly_robot', 'franka_left'))
     for index, phase in enumerate(result):
