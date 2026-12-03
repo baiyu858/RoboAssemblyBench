@@ -1217,6 +1217,9 @@ class UR5eRobot(BaseRobot):
                     # Keep the combine rule fixed during the coefficient trial.
                     physx_material = PhysxSchema.PhysxMaterialAPI.Apply(material_prim)
                     physx_material.CreateFrictionCombineModeAttr().Set('max')
+                    self.gripper_contact_material_diagnostics[
+                        'combine_mode_readback'
+                    ] = physx_material.GetFrictionCombineModeAttr().Get()
                     if stiffness is not None:
                         physx_material.CreateCompliantContactStiffnessAttr().Set(stiffness)
                         physx_material.CreateCompliantContactDampingAttr().Set(damping)

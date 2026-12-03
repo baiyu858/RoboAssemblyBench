@@ -1,0 +1,55 @@
+extends: _fabrica_canonical_ur5e.yaml
+
+# Tasks supply their support geometry and insertion settings in this profile.
+profiles:
+  physical:
+    extends_profile: physical_defaults
+  physical_defaults:
+    policy_auto_grasp: false
+    robots:
+      - name: franka_left
+        preserve_continuous_arm_joints: true
+        gripper_min_openness: 0.0
+        gripper_drive_kp: 7500.0
+        gripper_drive_kd: 173.0
+        gripper_drive_max_effort: null
+        gripper_require_drive_readback: true
+        gripper_pad_static_friction: 1.0
+        gripper_pad_dynamic_friction: 0.8
+      - name: franka_right
+        preserve_continuous_arm_joints: true
+        gripper_min_openness: 0.0
+        gripper_drive_kp: 7500.0
+        gripper_drive_kd: 173.0
+        gripper_drive_max_effort: null
+        gripper_require_drive_readback: true
+        gripper_pad_static_friction: 1.0
+        gripper_pad_dynamic_friction: 0.8
+    fabrica_canonical:
+      continuous_physics: true
+      stabilize_fixture_parts: false
+      skip_terminal_retreat: false
+      skip_terminal_park: false
+      physical_settle_steps: 30
+      physical_wait_step_limit: 30
+      physical_idle_hold_anchor: true
+      close_force_stability: {enabled: true, window_steps: 5, hysteresis_margin: 0.5}
+      physical_rotation_speed: 0.15
+      physical_rotation_acceleration: 0.45
+      physical_rotation_lookahead: 0.010
+      physical_terminal_home: {enabled: true, joint_tolerance: 0.025, max_joint_step: 0.001}
+      hold_force_control:
+        enabled: true
+        low: 4.0
+        target: 6.0
+        soft_limit: 12.0
+        unload: 16.0
+        hard_limit: 40.0
+        soft_limit_action: limit_and_slow
+        max_command_lead: 0.001
+        max_seek: 0.03
+        max_closing_travel: 0.03
+        filter_tau: 0.02
+        stable_steps: 24
+        resume_steps: 30
+        recovery_timeout_steps: 480

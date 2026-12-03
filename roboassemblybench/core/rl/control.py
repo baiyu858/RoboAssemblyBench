@@ -151,10 +151,20 @@ def basis_for_axis(axis):
 
 
 class InsertionGeometry:
-    def __init__(self, *, base_pose, entry_pose, goal_pose, insertion_axis=None, position_reference_point=None):
+    def __init__(
+        self,
+        *,
+        base_pose,
+        entry_pose,
+        goal_pose,
+        insertion_axis=None,
+        position_reference_point=None,
+        socket_goal_pose=None,
+    ):
         self.base_anchor = tuple(np.array(x, dtype=float, copy=True) for x in base_pose)
-        self.goal_local = relative_pose(*base_pose, *goal_pose)
-        entry_local = relative_pose(*base_pose, *entry_pose)
+        reference = base_pose if socket_goal_pose is None else socket_goal_pose
+        self.goal_local = relative_pose(*reference, *goal_pose)
+        entry_local = relative_pose(*reference, *entry_pose)
         self.position_reference_point = (
             None if position_reference_point is None else vector(position_reference_point, 3).copy()
         )

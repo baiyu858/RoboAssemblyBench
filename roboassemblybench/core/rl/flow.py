@@ -123,11 +123,30 @@ def save_flow_snapshot(task, path, *, resume_phase=None):
     return data
 
 
+def save_resume_snapshot(task, output_dir, *, settle_phase, passed, metrics):
+    """Keep failed scene diagnostics distinct from a verified stage continuation."""
+    phases = {p['name'] for p in task.cfg.phase_specs}
+    phase = settle_phase if passed else task.phase
+    if not passed and phase not in phases:
+        phase = (metrics.get('phase_transition_history') or [{}])[-1].get('from_phase')
+    if phase not in phases:
+        return None
+    filename = 'continuation_snapshot.json' if passed else 'failure_scene_snapshot.json'
+    path = Path(output_dir) / filename
+    state = save_flow_snapshot(task, path, resume_phase=phase)
+    state.update(verified_continuation=bool(passed), source_failure=None if passed else metrics.get('terminal_reason'))
+    path.write_text(json.dumps(state, default=json_value, indent=2))
+    return path
+
+
 def build_flow_env(  # noqa: C901
     snapshot_path, *, recipe=None, overrides=None, video=False, diagnostics_dir=None, target_refresh_anchors=None
 ):
     from roboassemblybench.core.scene_profiles import deep_merge
     from toolkits.factory_dual_franka_assembly.generate_demos import _build_env
+    from toolkits.factory_dual_franka_assembly.render_schedule import (
+        DEFAULT_LIVE_VIDEO_FRAME_STRIDE,
+    )
     from toolkits.factory_dual_franka_assembly.scene_builder import (
         build_dual_franka_assembly_episode,
     )
@@ -172,7 +191,12 @@ def build_flow_env(  # noqa: C901
             robot.sensors = []
     if not video:
         cfg.camera_metadata = []
-    env = _build_env([cfg], headless=True, rendering_fps=240, rendering_interval=15 if video else 999999)
+    env = _build_env(
+        [cfg],
+        headless=True,
+        rendering_fps=240,
+        rendering_interval=DEFAULT_LIVE_VIDEO_FRAME_STRIDE - 1 if video else 999999,
+    )
     try:
         env.reset()
         task = next(iter(env.runner.current_tasks.values()))

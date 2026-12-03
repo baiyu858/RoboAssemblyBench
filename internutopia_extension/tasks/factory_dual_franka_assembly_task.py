@@ -14,6 +14,11 @@ from internutopia.core.util.physics import activate_collider, deactivate_collide
 from internutopia_extension.configs.tasks.factory_dual_franka_assembly_task import (
     FactoryDualFrankaAssemblyTaskCfg,
 )
+from roboassemblybench.core.physical.grasp_reference import (
+    capture_grasp_reference,
+    measure_grasp_point_slip,
+)
+from roboassemblybench.core.physical.release_motion import free_spin_metrics
 from toolkits.factory_dual_franka_assembly.beam_support_state import BeamSupportState
 from toolkits.factory_dual_franka_assembly.contact_reports import (
     create_prepared_contact_view,
@@ -23,10 +28,6 @@ from toolkits.factory_dual_franka_assembly.manipulation_stabilization import (
     apply_phase_thresholds,
 )
 from toolkits.factory_dual_franka_assembly.object_friction import apply_phase_friction
-from toolkits.factory_dual_franka_assembly.physical_grasp_reference import (
-    capture_grasp_reference,
-    measure_grasp_point_slip,
-)
 from toolkits.factory_dual_franka_assembly.planner_primitives import (
     axis_rotation_error,
     compose_pose,
@@ -2848,6 +2849,25 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
         attach_spec = attach_spec or {}
         left_finger_metrics = contact_metrics.get('left_finger') or {}
         right_finger_metrics = contact_metrics.get('right_finger') or {}
+        if attach_spec.get('physical_contact_geometry') == 'force_patch':
+            from roboassemblybench.core.physical.contact_patch import (
+                bound_pad_friction,
+                opposing_force_patch,
+            )
+
+            pair = opposing_force_patch(
+                contact_metrics,
+                margin=float(attach_spec.get('physical_attach_surface_gap', 0.0035)),
+                friction_coefficient=bound_pad_friction(self.robots[contact_metrics['robot']]),
+            )
+            result = dict(
+                physical_contact_ready=pair is not None,
+                strict_force_contact_pair=pair,
+                contact_geometry='force_patch',
+            )
+            if attach_spec.get('continuous_physics'):
+                self._write_physical_contact_trace(object_name, contact_metrics, attach_spec, result)
+            return result
         pinch_axis = contact_metrics.get('pinch_axis')
         slender_attach = self._is_slender_attach_object(object_name, attach_spec=attach_spec)
         strict_surface_gap = float(
@@ -6193,6 +6213,20 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
             self._continuous_grasp_loss_generation = generations
         generations[object_name] = generations.get(object_name, 0) + 1
         robot_name = attachment_state['robot_name']
+        events = getattr(self, '_continuous_grasp_loss_events', [])
+        force = getattr(self, '_ur5e_contact_hold_commands', {}).get(robot_name, {})
+        events.append(
+            dict(
+                step=int(self.step_counter),
+                phase=self.phase,
+                object=object_name,
+                robot=robot_name,
+                validation=copy.deepcopy(attachment_state.get('last_hold_validation')),
+                contacts=copy.deepcopy(attachment_state.get('current_contact_metrics')),
+                force_control=copy.deepcopy(force.get('loaded_force_state', {}).get('last_control')),
+            )
+        )
+        self._continuous_grasp_loss_events = events[-32:]
         for key in list(self._local_skill_completions):
             if key[:3] == (self.phase_index, self.phase_entry_step, robot_name) and key[3] in {
                 'ur5e_close_gripper',
@@ -6549,6 +6583,10 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
                 linear_threshold=object_linear_threshold,
                 angular_threshold=object_angular_threshold,
             )
+            if isinstance(object_spec, dict) and object_spec.get('free_axial_spin'):
+                static_metrics = free_spin_metrics(
+                    static_metrics, self._resolve_object(object_name).get_pose()[1], object_spec
+                )
             if not bool(static_metrics.get('valid')) or not bool(static_metrics.get('is_static')):
                 return False
         return True
@@ -6589,6 +6627,8 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
                 break
             try:
                 velocity = self._object_velocity_metrics(name)
+                if isinstance(entry, dict) and entry.get('free_axial_spin'):
+                    velocity = free_spin_metrics(velocity, self._resolve_object(name).get_pose()[1], entry)
                 speeds = (velocity.get('linear_speed'), velocity.get('angular_speed'))
                 if (
                     not velocity.get('valid')
@@ -6628,7 +6668,14 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
                         current_orientation=orientation,
                         target_position=reference_position,
                         target_orientation=reference_orientation,
+                        position_reference_point=(
+                            entry.get('position_reference_point') if isinstance(entry, dict) else None
+                        ),
                     )
+                    if isinstance(entry, dict) and entry.get('free_axial_spin'):
+                        orientation_drift = axis_rotation_error(
+                            orientation, reference_orientation, entry['orientation_axis']
+                        )[0]
                     if (
                         not np.isfinite(position_drift)
                         or orientation_drift is None
@@ -6665,6 +6712,8 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
         return self._evaluate_advance_condition(phase_spec=phase_spec, advance=advance)
 
     def _evaluate_advance_condition(self, *, phase_spec: dict, advance: dict) -> bool:  # noqa: C901
+        from roboassemblybench.core.physical.support import phase_support
+
         if not advance:
             return True
         min_steps = int(advance.get('min_steps', 0))
@@ -6672,20 +6721,16 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
             return False
 
         advance_type = advance.get('type', 'timer')
-        if advance_type == 'plumbers_support_ready':
-            from toolkits.factory_dual_franka_assembly.plumbers_support import (
-                base_support_status,
-            )
+        if advance_type in ('support_ready', 'plumbers_support_ready'):
+            from roboassemblybench.core.physical.support_runtime import support_status
 
-            support = phase_spec.get('plumbers_base_support')
-            return bool(support and base_support_status(self, support)['ready'])
-        if advance_type == 'plumbers_supported_settle':
-            from toolkits.factory_dual_franka_assembly.plumbers_support import (
-                base_support_status,
-            )
+            support = phase_support(phase_spec)
+            return bool(support and support_status(self, support)['ready'])
+        if advance_type in ('supported_settle', 'plumbers_supported_settle'):
+            from roboassemblybench.core.physical.support_runtime import support_status
 
-            support = phase_spec.get('plumbers_base_support')
-            if not support or not base_support_status(self, support)['ready']:
+            support = phase_support(phase_spec)
+            if not support or not support_status(self, support)['ready']:
                 self._physical_settle_state = None
                 self._physical_settle_diagnostics = dict(
                     phase=self.phase,
@@ -6934,6 +6979,8 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
                     linear_threshold=float(success_criterion.get('linear_velocity_threshold', 1e-2)),
                     angular_threshold=float(success_criterion.get('angular_velocity_threshold', 0.5)),
                 )
+                if success_criterion.get('free_axial_spin'):
+                    static_metrics = free_spin_metrics(static_metrics, object_orientation, success_criterion)
                 if not bool(static_metrics.get('valid')) or not bool(static_metrics.get('is_static')):
                     return False
             success_contact_spec = success_criterion.get('require_robot_object_contact')
@@ -7012,6 +7059,8 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
                     linear_threshold=float(success_criterion.get('linear_velocity_threshold', 1e-2)),
                     angular_threshold=float(success_criterion.get('angular_velocity_threshold', 0.5)),
                 )
+                if success_criterion.get('free_axial_spin'):
+                    static_metrics = free_spin_metrics(static_metrics, object_orientation, success_criterion)
                 static_passed = bool(static_metrics.get('valid')) and bool(static_metrics.get('is_static'))
             contact_passed = True
             success_contact_spec = success_criterion.get('require_robot_object_contact')
@@ -7436,6 +7485,7 @@ class FactoryDualFrankaAssemblyTask(BeamSupportState, BaseTask):
             'stabilization_policy_history': copy.deepcopy(getattr(self, '_stabilization_policy_history', [])),
             'friction_policy_history': copy.deepcopy(getattr(self, '_friction_policy_history', [])),
             'contact_recoveries': copy.deepcopy(getattr(self, '_physical_contact_recovery_history', [])),
+            'grasp_loss_events': copy.deepcopy(getattr(self, '_continuous_grasp_loss_events', [])),
             'native_closure_clearance': copy.deepcopy(getattr(self, '_native_closure_clearance_reports', {})),
             'timeout_count': self.phase_timeout_count,
             'recovery_count': self.phase_recovery_count,

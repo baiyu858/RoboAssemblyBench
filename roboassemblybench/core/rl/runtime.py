@@ -73,6 +73,7 @@ class InsertionController:
             goal_pose=bridge.target(binding.goal_target),
             insertion_axis=binding.insertion_axis,
             position_reference_point=binding.control_point_in_object,
+            socket_goal_pose=None if binding.socket_goal_target is None else bridge.target(binding.socket_goal_target),
         )
         self.support_anchor = (
             None

@@ -2,6 +2,8 @@
 
 实时 RGB-D 采集现在可以直接生成官方 LeRobot v3 数据，不再先编码 raw MP4、再解码转存。物理控制和成功检测保持原来的流程。后台写入进程使用独立 Python 环境，不向 Isaac 环境安装另一套 PyTorch。
 
+92 上固定布局的批次位置、完成数量和运行状态见 [Fabrica 当前状态](fabrica_current_status.md#plumbers-固定布局采集)。
+
 ## 数据字段
 
 | 数据 | 字段或文件 | 说明 |

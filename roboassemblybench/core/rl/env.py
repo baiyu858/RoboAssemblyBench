@@ -19,6 +19,10 @@ from roboassemblybench.core.rl.control import (
     insertion_reward,
 )
 from roboassemblybench.core.rl.snapshot import read_snapshot
+from toolkits.factory_dual_franka_assembly.render_schedule import (
+    DEFAULT_LIVE_VIDEO_FPS,
+    DEFAULT_LIVE_VIDEO_FRAME_STRIDE,
+)
 
 from .runtime import InsertionController
 from .task import InsertionTask
@@ -63,7 +67,7 @@ class NativeInsertionEnv(gym.Env):
         if recipe:
             from roboassemblybench.core.task_registry import load_task_recipe
 
-            from .capture import request_binding
+            from .capture import request_binding, requested_stage_settings
 
             payload = load_task_recipe(
                 recipe,
@@ -74,26 +78,9 @@ class NativeInsertionEnv(gym.Env):
             if current.policy_contract() != self.binding.policy_contract():
                 raise ValueError('Requested recipe changes snapshot bodies, roles or insertion frames')
             self.binding = current
-            self.torque_soft_limit = (
-                payload.get('precision_insertion_resolved', {})
-                .get(self.binding.stage_id, {})
-                .get('torque_soft_limit', self.torque_soft_limit)
-            )
-            self.torque_hard_limit = (
-                payload.get('precision_insertion_resolved', {})
-                .get(self.binding.stage_id, {})
-                .get('torque_hard_limit', self.torque_hard_limit)
-            )
-            self.torque_relief = (
-                payload.get('precision_insertion_resolved', {})
-                .get(self.binding.stage_id, {})
-                .get('torque_relief', self.torque_relief)
-            )
-            self.axis_alignment = (
-                payload.get('precision_insertion_resolved', {})
-                .get(self.binding.stage_id, {})
-                .get('axis_alignment', self.axis_alignment)
-            )
+            current_settings = requested_stage_settings(payload, self.binding.stage_id)
+            for key in ('torque_soft_limit', 'torque_hard_limit', 'torque_relief', 'axis_alignment'):
+                setattr(self, key, current_settings.get(key, getattr(self, key)))
         # Keep previously assembled components, fixtures and obstacles.
         cfg.tracked_object_names = tuple(dict.fromkeys((*cfg.tracked_object_names, *self.binding.objects)))
         cfg.max_steps = 10**9
@@ -112,11 +99,28 @@ class NativeInsertionEnv(gym.Env):
         # Original attach specs prepare finger/part contact reporting before physics.
         original_phases = copy.deepcopy(cfg.phase_specs)
         self.original_phases = original_phases
+        from toolkits.factory_dual_franka_assembly.manipulation_stabilization import (
+            thresholds_through,
+        )
+
+        names = {phase['name'] for phase in original_phases}
+        entry = self.binding.rl_phase if self.binding.rl_phase in names else self.binding.entry_phase
+        self.reset_stabilization = thresholds_through(original_phases, entry)
+        for obj in cfg.objects:
+            if obj.name in self.reset_stabilization:
+                obj.stabilization_threshold = self.reset_stabilization[obj.name]
+        self.physics_contract = dict(
+            stabilization_thresholds={
+                obj.name: obj.stabilization_threshold
+                for obj in cfg.objects
+                if obj.name in self.binding.objects and obj.rigid_body
+            }
+        )
         self.native_env = _build_env(
             [cfg],
             headless=True,
             rendering_fps=self.config.physics_hz,
-            rendering_interval=15 if record_video else 999999,
+            rendering_interval=DEFAULT_LIVE_VIDEO_FRAME_STRIDE - 1 if record_video else 999999,
         )
         self.native_env.reset()
         startup_task = next(iter(self.native_env.runner.current_tasks.values()))
@@ -188,10 +192,17 @@ class NativeInsertionEnv(gym.Env):
         t.phase_status = 'running'
         t.phase_step_counter = 0
         t.phase_entry_step = t.step_counter
+        t._continuous_grasp_loss_events = []  # Diagnostics belong to this reset, not an earlier rollout.
         t._phase_initialized = True
         t._local_skill_completions = {}
         t._phase_transition_request = None
         t._attachments = {}
+        from toolkits.factory_dual_franka_assembly.manipulation_stabilization import (
+            KEY,
+            apply_phase_thresholds,
+        )
+
+        apply_phase_thresholds(t, {'name': t.phase, KEY: self.reset_stabilization})
         t._locked_targets.clear()
         t._frozen_lock_poses.clear()
         t._object_pose_history.clear()
@@ -307,8 +318,8 @@ class NativeInsertionEnv(gym.Env):
                 output_dir=self.output_dir,
                 episode_idx=self.episode_index,
                 task=t,
-                fps=15,
-                frame_stride=16,
+                fps=DEFAULT_LIVE_VIDEO_FPS,
+                frame_stride=DEFAULT_LIVE_VIDEO_FRAME_STRIDE,
                 encoder_backend='stream',
             )
         return self.last_obs.copy(), self._info(initial)
@@ -340,6 +351,14 @@ class NativeInsertionEnv(gym.Env):
                     'admittance_offset': self.controller.admittance.offset if self.controller else None,
                     'ik_failure': sample.get('ik_failure'),
                     'ik_accepted_fraction': sample.get('ik_accepted_fraction'),
+                    'native_grasp_losses': (
+                        [
+                            {key: event.get(key) for key in ('step', 'object', 'robot', 'validation', 'force_control')}
+                            for event in getattr(self.task, '_continuous_grasp_loss_events', [])[-4:]
+                        ]
+                        if sample.get('failure')
+                        else []
+                    ),
                 },
                 default=json_value,
             )

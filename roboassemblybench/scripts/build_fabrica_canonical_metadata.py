@@ -106,6 +106,7 @@ def _convert_panda_grasp(grasp: Any, *, assembly_center_cm: np.ndarray) -> dict[
         'panda_object_in_tcp_position': _as_floats(panda_object_in_tcp_position),
         'panda_object_in_tcp_orientation': panda_object_in_tcp_orientation,
         'grasp_width_m': grasp_width_cm * 0.01,
+        'grasp_center_m': _as_floats((grasp_info['grasp_center'] - assembly_center_cm) * 0.01),
         'assembly_approach_direction': _as_floats(grasp_info['base_direction']),
     }
     robotiq_open_ratio = get_gripper_open_ratio('robotiq-85', antipodal_points)
@@ -132,9 +133,7 @@ def _convert_panda_grasp(grasp: Any, *, assembly_center_cm: np.ndarray) -> dict[
             'target_gripper': 'robotiq-85',
             'target_gripper_asset': 'isaac_official_robotiq_2f85',
             'gripper_frame_conversion': 'fabrica_minus_x_to_isaac_plus_y',
-            'gripper_frame_rotation_wxyz': _wxyz_from_xyzw(
-                FABRICA_TO_ISAAC_ROBOTIQ_ROTATION.as_quat()
-            ),
+            'gripper_frame_rotation_wxyz': _wxyz_from_xyzw(FABRICA_TO_ISAAC_ROBOTIQ_ROTATION.as_quat()),
             'robotiq_open_ratio': float(robotiq_open_ratio),
             'tcp_in_assembly_position': _as_floats(gripper_position_m),
             'tcp_in_assembly_orientation': gripper_orientation_wxyz,
@@ -227,8 +226,7 @@ def _build_base_grasp_candidates(
     valid_candidates = [
         item
         for item in candidates
-        if item['is_planner_grasp']
-        or item['interior_clearance_score'] >= MINIMUM_BASE_INTERIOR_CLEARANCE_SCORE
+        if item['is_planner_grasp'] or item['interior_clearance_score'] >= MINIMUM_BASE_INTERIOR_CLEARANCE_SCORE
     ]
     if not valid_candidates:
         best_interior_score = max(item['interior_clearance_score'] for item in candidates)

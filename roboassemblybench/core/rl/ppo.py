@@ -90,6 +90,8 @@ def train(env, *, steps, output_dir, qualification_path, snapshot_path, seed=490
         raise ValueError('Training requires a passing native qualification for this reset snapshot')
     if qualification.get('controller_config') != asdict(env.config):
         raise ValueError('Re-run native qualification for this controller configuration')
+    if qualification.get('physics_contract') != getattr(env, 'physics_contract', None):
+        raise ValueError('Re-run native qualification for this physics contract')
     if qualification.get('torque_soft_limit') != getattr(env, 'torque_soft_limit', None):
         raise ValueError('Re-run native qualification for this torque_soft_limit')
     if qualification.get('torque_hard_limit') != getattr(env, 'torque_hard_limit', None):
@@ -107,6 +109,8 @@ def train(env, *, steps, output_dir, qualification_path, snapshot_path, seed=490
         payload = load_checkpoint(checkpoint, binding=env.binding)
         if payload['config'] != asdict(env.config):
             raise ValueError('Checkpoint and environment controller configurations differ')
+        if payload.get('physics_contract') != getattr(env, 'physics_contract', None):
+            raise ValueError('Checkpoint and environment physics contracts differ; qualify and train a new policy')
         if payload.get('torque_soft_limit') != getattr(env, 'torque_soft_limit', None):
             raise ValueError('Checkpoint and environment torque_soft_limit differ')
         if payload.get('torque_hard_limit') != getattr(env, 'torque_hard_limit', None):
@@ -222,6 +226,7 @@ def train(env, *, steps, output_dir, qualification_path, snapshot_path, seed=490
             numpy_rng_state_json=json.dumps(rng.bit_generator.state),
             training_steps=already_trained + collected,
             snapshot_sha256=reset_hash,
+            physics_contract=getattr(env, 'physics_contract', None),
             qualification_sha256=hashlib.sha256(Path(qualification_path).read_bytes()).hexdigest(),
             deployment_validated=False,
             report=report,
@@ -283,4 +288,5 @@ def load_policy(path, *, binding):
 
     model.torque_relief = relief_enabled(payload.get('torque_relief', False), model.torque_soft_limit)
     model.torque_hard_limit = payload.get('torque_hard_limit')
+    model.physics_contract = payload.get('physics_contract')
     return model, InsertionConfig(**payload['config'])

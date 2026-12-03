@@ -1,8 +1,8 @@
 """Object-independent insertion identity and phase handover contract."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import math
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
@@ -29,15 +29,31 @@ class InsertionTask:
     # the same point so compliant rotation cannot create a false lateral error.
     control_point_in_object: tuple[float, float, float] | None = None
     allow_seated_load_transfer: bool = False
+    socket_goal_target: str | None = None
 
     def __post_init__(self):
-        for field in ('task_family', 'stage_id', 'moving_object', 'socket_object',
-                      'insertion_robot', 'entry_target', 'goal_target'):
+        for field in (
+            'task_family',
+            'stage_id',
+            'moving_object',
+            'socket_object',
+            'insertion_robot',
+            'entry_target',
+            'goal_target',
+        ):
             if not isinstance(getattr(self, field), str) or not getattr(self, field).strip():
                 raise ValueError(f'{field} must be a nonempty string')
         if self.moving_object == self.socket_object:
             raise ValueError('moving_object and socket_object must differ')
-        for field in ('support_robot', 'support_object', 'entry_phase', 'rl_phase', 'settle_phase', 'support_retreat_phase'):
+        for field in (
+            'support_robot',
+            'support_object',
+            'entry_phase',
+            'rl_phase',
+            'settle_phase',
+            'support_retreat_phase',
+            'socket_goal_target',
+        ):
             value = getattr(self, field)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f'{field} must be a nonempty string when supplied')
@@ -56,17 +72,22 @@ class InsertionTask:
         if isinstance(self.contact_objects, str) or isinstance(self.replace_phases, str):
             raise ValueError('contact_objects and replace_phases must be sequences of names, not strings')
         contacts = tuple(self.contact_objects) or (self.socket_object,)
-        if (any(not isinstance(x, str) or not x for x in contacts)
-                or len(set(contacts)) != len(contacts) or self.moving_object in contacts):
+        if (
+            any(not isinstance(x, str) or not x for x in contacts)
+            or len(set(contacts)) != len(contacts)
+            or self.moving_object in contacts
+        ):
             raise ValueError('contact_objects must contain distinct other objects')
         object.__setattr__(self, 'contact_objects', contacts)
         object.__setattr__(self, 'replace_phases', tuple(self.replace_phases))
         if not isinstance(self.readiness_conditions, (list, tuple)) or any(
-                not isinstance(x, dict) for x in self.readiness_conditions):
+            not isinstance(x, dict) for x in self.readiness_conditions
+        ):
             raise ValueError('readiness_conditions must be a sequence of advance-condition mappings')
         object.__setattr__(self, 'readiness_conditions', tuple(dict(x) for x in self.readiness_conditions))
-        if (any(not isinstance(x, str) or not x for x in self.replace_phases)
-                or len(set(self.replace_phases)) != len(self.replace_phases)):
+        if any(not isinstance(x, str) or not x for x in self.replace_phases) or len(set(self.replace_phases)) != len(
+            self.replace_phases
+        ):
             raise ValueError('replace_phases must contain distinct phase names')
         if self.insertion_axis is not None:
             axis = tuple(float(x) for x in self.insertion_axis)
@@ -83,15 +104,27 @@ class InsertionTask:
     @property
     def participants(self):
         return ((self.insertion_robot, self.moving_object),) + (
-            ((self.support_robot, self.support_object),) if self.support_robot else ())
+            ((self.support_robot, self.support_object),) if self.support_robot else ()
+        )
 
     @property
     def objects(self):
-        return tuple(dict.fromkeys((self.moving_object, self.socket_object, *self.contact_objects,
-                                   *((self.support_object,) if self.support_object else ()))))
+        return tuple(
+            dict.fromkeys(
+                (
+                    self.moving_object,
+                    self.socket_object,
+                    *self.contact_objects,
+                    *((self.support_object,) if self.support_object else ()),
+                )
+            )
+        )
 
     def to_dict(self):
-        return asdict(self)
+        result = asdict(self)
+        if self.socket_goal_target is None:
+            result.pop('socket_goal_target')
+        return result
 
     @classmethod
     def from_dict(cls, value):
@@ -100,8 +133,15 @@ class InsertionTask:
     def policy_contract(self):
         """A policy is bound to bodies/roles/frames, not a runtime phase index."""
         data = self.to_dict()
-        for field in ('stage_id', 'entry_phase', 'replace_phases', 'rl_phase',
-                      'settle_phase', 'support_retreat_phase', 'readiness_conditions'):
+        for field in (
+            'stage_id',
+            'entry_phase',
+            'replace_phases',
+            'rl_phase',
+            'settle_phase',
+            'support_retreat_phase',
+            'readiness_conditions',
+        ):
             data.pop(field)
         # JSON-stable types for qualifications and Torch weights_only loading.
         data['contact_objects'] = list(data['contact_objects'])
@@ -113,4 +153,6 @@ class InsertionTask:
             data['control_point_in_object'] = list(self.control_point_in_object)
         if not self.allow_seated_load_transfer:
             data.pop('allow_seated_load_transfer')
+        if self.socket_goal_target is None:
+            data.pop('socket_goal_target', None)
         return data

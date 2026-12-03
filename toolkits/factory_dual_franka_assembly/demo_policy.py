@@ -258,23 +258,26 @@ class DualFrankaAssemblyDemoPolicy:
         return isinstance(phase, dict) and phase.get('beam_idle_hold_anchor') is True
 
     def _idle_hold_enabled(self, task, robot_name=None):
-        """Preserve Beam's switch; plumbers names exactly one idle arm per phase.
+        """Preserve Beam's switch and honor explicit physical idle-arm scopes.
 
         A Beam-only environment override must not enable or disable another
         recipe. Read only the compiled phase, never refresh task observations.
         """
         if self._beam_idle_enabled(task):
             return True
-        cfg = getattr(task, 'cfg', getattr(task, 'config', None))
-        recipe = getattr(cfg, 'recipe', '')
-        if not isinstance(recipe, str) or not recipe.startswith('fabrica_plumbers_block_ur5e_'):
-            return False
         phases = getattr(task, 'phase_specs', ())
         index = getattr(task, 'phase_index', None)
         if not isinstance(phases, (list, tuple)) or not isinstance(index, int) or not 0 <= index < len(phases):
             return False
         phase = phases[index]
         if not isinstance(phase, dict) or phase.get('physical_idle_hold_anchor') is not True:
+            return False
+        idle_robots = phase.get('physical_idle_hold_robots')
+        if isinstance(idle_robots, (list, tuple)):
+            return bool(idle_robots) and (robot_name is None or robot_name in idle_robots)
+        cfg = getattr(task, 'cfg', getattr(task, 'config', None))
+        recipe = getattr(cfg, 'recipe', '')
+        if not isinstance(recipe, str) or not recipe.startswith('fabrica_plumbers_block_ur5e_'):
             return False
         idle_robot = phase.get('physical_idle_hold_robot')
         return bool(isinstance(idle_robot, str) and idle_robot and (robot_name is None or robot_name == idle_robot))
@@ -416,7 +419,7 @@ class DualFrankaAssemblyDemoPolicy:
             anchor['last_log_step'] = self._policy_step
         action = [anchor['target'].copy().tolist()]
         if not self._beam_idle_enabled(task):
-            # Physical plumbers also clears any velocity target left by active
+            # Physical idle hold also clears any velocity target left by active
             # control. Preserve Beam's existing position-only command exactly.
             action.append(np.zeros_like(anchor['target']).tolist())
         return action
@@ -2031,7 +2034,7 @@ class DualFrankaAssemblyDemoPolicy:
         tracked_robots: dict,
         tracked_objects: dict,
     ) -> dict | None:
-        # Physical plumbers already authors its withdrawal as explicit skills.
+        # Physical tasks opt in when withdrawal is authored as explicit skills.
         # Once that arm is scoped to idle hold, keep the native joint target;
         # generic clearance would bypass the hold and feed the physical hand
         # orientation straight into the differently mounted Lula tool frame.
@@ -2903,13 +2906,15 @@ class DualFrankaAssemblyDemoPolicy:
         return action
 
     def act(self, task):
+        from roboassemblybench.core.physical.support import phase_support
+
         self._ensure_task_context(task)
         phase_spec = task.get_current_phase_spec()
         tracked_robots = task.get_tracked_robot_states(phase_spec=phase_spec)
         tracked_objects = task.get_tracked_object_states()
         actions = {}
         robot_names = list(task.config.robot_names)
-        support = phase_spec.get('plumbers_base_support')
+        support = phase_support(phase_spec)
         if support:
             # Publish/update support force first. Left-arm skill preflight then
             # sees this tick's support state, not the previous tick's readiness.
@@ -2925,7 +2930,7 @@ class DualFrankaAssemblyDemoPolicy:
                 self._clear_beam_idle_anchor(task, robot_name, 'outside_idle_hold_scope')
             if self._beam_idle_enabled(task):
                 # Beam's load-loss/rearm state machine is not needed for the
-                # explicitly scoped, empty-arm plumbers anti-droop hold.
+                # explicitly scoped, empty-arm physical idle hold.
                 self._beam_idle_load_guard(task, robot_name, phase_spec, tracked_objects)
             action = self._local_skill_executor.action_for(
                 task=task,

@@ -1,4 +1,4 @@
-"""Compile any declared insertion window into a contact-RL local skill."""
+"""Compile declared precision insertion windows into native contact skills."""
 from __future__ import annotations
 
 import copy
@@ -19,6 +19,7 @@ from .legacy import BACKEND as LEGACY_BACKEND
 from .task import InsertionTask
 
 BACKEND = 'native_contact_insertion'
+COMPLIANT_SKILL = 'contact_insert_compliant'
 
 
 def precision_insertion_settings(spec):
@@ -40,6 +41,7 @@ def precision_insertion_settings(spec):
         'released_pose_tolerances',
         'released_friction',
         'released_axial_rotation',
+        'verify_in_socket_frame',
         'qualification_config',
         'torque_soft_limit',
         'torque_hard_limit',
@@ -50,20 +52,25 @@ def precision_insertion_settings(spec):
         label = f'precision_insertion[{key!r}]'
         if not isinstance(entry, dict) or set(entry) - allowed:
             raise ValueError(f'{label} must be a mapping with only {sorted(allowed)}')
-        if entry.get('controller') not in ('planned', 'residual_rl'):
-            raise ValueError(f'{label}.controller must be planned or residual_rl')
-        if entry['controller'] == 'planned':
+        controller = entry.get('controller')
+        if controller not in ('planned', 'compliant', 'residual_rl'):
+            raise ValueError(f'{label}.controller must be planned, compliant or residual_rl')
+        if controller == 'planned':
             continue
         if entry.get('backend', BACKEND) not in (BACKEND, LEGACY_BACKEND):
             raise ValueError(f'{label}: unsupported insertion RL backend')
         if spec.get('continuous_physics') is not True:
             raise ValueError(f'{label} requires continuous physical execution')
         checkpoint = entry.get('checkpoint')
-        if not isinstance(checkpoint, str) or not checkpoint.strip():
-            raise ValueError(f'{label}.checkpoint must name an explicit policy file')
-        path = Path(checkpoint).expanduser()
-        if not path.is_absolute():
-            path = BENCHMARK_ROOT.parent / path
+        path = None
+        if controller == 'residual_rl':
+            if not isinstance(checkpoint, str) or not checkpoint.strip():
+                raise ValueError(f'{label}.checkpoint must name an explicit policy file')
+            path = Path(checkpoint).expanduser()
+            if not path.is_absolute():
+                path = BENCHMARK_ROOT.parent / path
+        elif checkpoint is not None or entry.get('checkpoint_sha256') is not None:
+            raise ValueError(f'{label}: checkpoints require residual_rl')
         waypoint, timeout = entry.get('entry_waypoint', 1), entry.get('timeout_steps', 6000)
         if type(waypoint) is not int or waypoint < 1:
             raise ValueError(f'{label}.entry_waypoint must be a positive integer')
@@ -125,9 +132,13 @@ def precision_insertion_settings(spec):
             axis_rotation_error([1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], released_axial['axis'])
         if not isinstance(entry.get('binding', {}), dict) or not isinstance(entry.get('retreat_control', {}), dict):
             raise ValueError('binding and retreat_control must be mappings')
+        verify_in_socket_frame = entry.get('verify_in_socket_frame', False)
+        if type(verify_in_socket_frame) is not bool:
+            raise ValueError(f'{label}.verify_in_socket_frame must be a boolean')
         active[str(key)] = dict(
             backend=BACKEND,
-            checkpoint=str(path.resolve()),
+            controller=controller,
+            checkpoint=None if path is None else str(path.resolve()),
             checkpoint_sha256=digest.lower() if digest else None,
             entry_waypoint=waypoint,
             timeout_steps=timeout,
@@ -144,6 +155,8 @@ def precision_insertion_settings(spec):
             released_rotation_tolerance=float(released_rotation),
             qualification_config=qualification,
         )
+        if verify_in_socket_frame:
+            active[str(key)]['verify_in_socket_frame'] = True
     return active
 
 
@@ -176,6 +189,7 @@ def infer_binding(payload, stage_id, entry_waypoint=1, overrides=None):
     robots = {r['name'] for r in payload.get('robots', [])}
     if (
         not {binding.entry_target, binding.goal_target} <= targets
+        or (binding.socket_goal_target is not None and binding.socket_goal_target not in targets)
         or not set(binding.objects) <= objects
         or not {r for r, _ in binding.participants} <= robots
     ):
@@ -209,6 +223,16 @@ def _released_pose_tolerances(value):
     return {key: float(limit) for key, limit in value.items()}
 
 
+def _released_goal_entries(phases, success, binding):
+    entries = list(success)
+    start = next(i for i, phase in enumerate(phases) if phase['name'] == binding.settle_phase)
+    for phase in phases[start:]:
+        advance = phase.get('advance', {})
+        if advance.get('type') in ('physical_settle', 'supported_settle', 'plumbers_supported_settle'):
+            entries.extend(advance.get('objects', []))
+    return [entry for entry in entries if isinstance(entry, dict) and entry.get('object') == binding.moving_object]
+
+
 def apply_released_pose_tolerances(phases, success, binding, settings):
     """Override this part's released checks, including subsequent insertions.
 
@@ -218,17 +242,31 @@ def apply_released_pose_tolerances(phases, success, binding, settings):
     tolerances = _released_pose_tolerances(settings.get('released_pose_tolerances'))
     if not tolerances:
         return
-    names = [p['name'] for p in phases]
-    start = names.index(binding.settle_phase)
-    entries = list(success)
-    for phase in phases[start:]:
-        advance = phase.get('advance', {})
-        if advance.get('type') in ('physical_settle', 'plumbers_supported_settle'):
-            entries.extend(advance.get('objects', []))
     keys = {'position_m': 'position_tolerance', 'orientation_rad': 'orientation_tolerance'}
-    for entry in entries:
-        if isinstance(entry, dict) and entry.get('object') == binding.moving_object:
-            entry.update({keys[key]: value for key, value in tolerances.items()})
+    for entry in _released_goal_entries(phases, success, binding):
+        entry.update({keys[key]: value for key, value in tolerances.items()})
+
+
+def _verify_released_pose_in_socket_frame(payload, binding):
+    from .geometry import relative_pose
+
+    if binding.socket_goal_target is None:
+        raise ValueError(f'{binding.stage_id}: socket-frame verification requires socket_goal_target')
+    targets = {target['name']: target for target in payload['targets']}
+    socket = targets[binding.socket_goal_target]
+    goal = targets[binding.goal_target]
+    offset, orientation = relative_pose(
+        socket['position'], socket['orientation'], goal['position'], goal['orientation']
+    )
+    target = dict(
+        target=binding.goal_target,
+        reference=binding.socket_object,
+        offset=offset.tolist(),
+        orientation=orientation.tolist(),
+    )
+    for entry in _released_goal_entries(payload['phases'], payload['success'], binding):
+        if (entry.get('target') or entry.get('target_name')) == binding.goal_target:
+            entry['target_pose'] = copy.deepcopy(target)
 
 
 def apply_released_friction(phases, binding, settings):
@@ -268,11 +306,11 @@ def replace_insertion(phases, success, binding, settings):
     from .torque_relief import relief_enabled
 
     torque_relief = relief_enabled(settings.get('torque_relief', False), settings.get('torque_soft_limit'))
+    compliant = settings.get('controller') == 'compliant'
+    skill_name = COMPLIANT_SKILL if compliant else 'contact_insert_rl'
     common = dict(
-        name='contact_insert_rl',
+        name=skill_name,
         backend=BACKEND,
-        checkpoint=settings['checkpoint'],
-        checkpoint_sha256=settings.get('checkpoint_sha256'),
         binding=binding.to_dict(),
         controller_config=asdict(config),
         require_success=True,
@@ -286,10 +324,12 @@ def replace_insertion(phases, success, binding, settings):
         observation_space=55,
         action_space=6,
     )
+    if compliant:
+        common['adapter'] = 'roboassemblybench.core.rl.integration:InsertionPolicyAdapter'
+    else:
+        common.update(checkpoint=settings['checkpoint'], checkpoint_sha256=settings.get('checkpoint_sha256'))
     phase['local_skills'] = {r: dict(common, robot=r, held_object=o, object=o) for r, o in binding.participants}
-    conditions = [
-        dict(type='local_skill_complete', robot=r, skill='contact_insert_rl') for r, _ in binding.participants
-    ]
+    conditions = [dict(type='local_skill_complete', robot=r, skill=skill_name) for r, _ in binding.participants]
     conditions.extend(copy.deepcopy(binding.readiness_conditions))
     phase['advance'] = dict(type='all_of', conditions=conditions)
     phase.setdefault('gripper_commands', {}).update({r: 'contact_hold' for r, _ in binding.participants})
@@ -335,7 +375,11 @@ def replace_insertion(phases, success, binding, settings):
         # Held seating, earlier setup checks and all other parts keep their gates.
         released_entries = list(success)
         for item in phases[first + 1 :]:
-            if item.get('advance', {}).get('type') in ('physical_settle', 'plumbers_supported_settle'):
+            if item.get('advance', {}).get('type') in (
+                'physical_settle',
+                'supported_settle',
+                'plumbers_supported_settle',
+            ):
                 released_entries.extend(item['advance'].get('objects', []))
         for entry in released_entries:
             if isinstance(entry, dict) and entry.get('object') == binding.moving_object:
@@ -364,11 +408,12 @@ def compile_precision_insertions(payload, settings):
         payload['phases'], payload['success'] = replace_insertion(
             payload['phases'], payload['success'], binding, setting
         )
+        if setting.get('verify_in_socket_frame'):
+            _verify_released_pose_in_socket_frame(payload, binding)
         config = InsertionConfig(**setting['controller_config'])
         resolved[key] = dict(
             setting,
             binding=binding.to_dict(),
-            controller='residual_rl',
             phase=binding.rl_phase,
             physics_hz=config.physics_hz,
             decimation=config.decimation,
@@ -387,6 +432,8 @@ def compile_precision_insertions(payload, settings):
 
 def preflight_precision_policies(recipe_spec):
     for stage, setting in recipe_spec.get('precision_insertion_resolved', {}).items():
+        if setting.get('controller') == 'compliant':
+            continue
         path = Path(setting['checkpoint'])
         if not path.is_file():
             raise FileNotFoundError(f'Insertion {stage} checkpoint missing: {path}')
@@ -400,4 +447,4 @@ def preflight_precision_policies(recipe_spec):
 def require_precision_frequency(recipe_spec, control_fps):
     for setting in recipe_spec.get('precision_insertion_resolved', {}).values():
         if int(control_fps) != setting['physics_hz']:
-            raise ValueError(f'Precision RL requires {setting["physics_hz"]} Hz physics/control')
+            raise ValueError(f'Precision insertion requires {setting["physics_hz"]} Hz physics/control')

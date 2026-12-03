@@ -1403,6 +1403,7 @@ def _select_move_grasps_for_layout(
     ik_max_iterations: int,
     prefer_planner_grasps: bool,
     grasp_id_overrides: dict[str, int] | None = None,
+    transport_tcp_heights: dict[str, float] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], bool]:
     parts_by_id = {str(part['part_id']): part for part in task['parts']}
     assembled_parts = [parts_by_id[str(task['base_part'])]]
@@ -1471,7 +1472,7 @@ def _select_move_grasps_for_layout(
                     assembly_orientation=assembly_orientation,
                     workspace_offset=workspace_offset,
                     robot=robot,
-                    transport_tcp_height=transport_tcp_height,
+                    transport_tcp_height=(transport_tcp_heights or {}).get(part_id, transport_tcp_height),
                     lift_distance=ik_lift_distance,
                     pickup_approach_mode=pickup_approach_mode,
                     pickup_departure_interpolation_waypoint_count=(pickup_departure_interpolation_waypoint_count),
@@ -2057,6 +2058,12 @@ def _resolve_pickup_layout_and_grasps(
                 pickup_origin=pickup_origin,
                 assembly_origin=assembly_origin,
             ),
+            transport_tcp_heights={
+                str(part['part_id']): _transport_tcp_height(
+                    spec, pickup_origin=pickup_origin, assembly_origin=assembly_origin, part_id=str(part['part_id'])
+                )
+                for part in task['parts']
+            },
             ik_lift_distance=move_grasp_ik_lift_distance,
             pickup_departure_interpolation_waypoint_count=(pickup_departure_interpolation_waypoint_count),
             transport_interpolation_waypoint_count=transport_interpolation_waypoint_count,
@@ -2380,6 +2387,7 @@ def _resolve_pickup_layout_and_grasps(
                 spec,
                 pickup_origin=candidate['pickup_origin'],
                 assembly_origin=assembly_origin,
+                part_id=base_part,
             ),
             lift_distance=move_grasp_ik_lift_distance,
             pickup_approach_mode=pickup_approach_mode,
@@ -2754,8 +2762,21 @@ def _transport_tcp_height(
     *,
     pickup_origin: list[float],
     assembly_origin: list[float],
+    part_id: str | None = None,
 ) -> float:
     work_surface_height = max(float(pickup_origin[2]), float(assembly_origin[2]))
+    overrides = spec.get('transport_clearance_height_overrides', {})
+    if not isinstance(overrides, dict) or any(
+        not isinstance(key, str)
+        or isinstance(height, bool)
+        or not isinstance(height, (int, float))
+        or not math.isfinite(height)
+        or height <= 0
+        for key, height in overrides.items()
+    ):
+        raise ValueError('transport_clearance_height_overrides must map part ids to positive finite metres.')
+    if part_id in overrides:
+        return work_surface_height + float(overrides[part_id])
     configured_height = spec.get('transport_tcp_height')
     if configured_height is None:
         clearance_height = float(spec.get('transport_clearance_height', 0.34))
@@ -3831,6 +3852,7 @@ def _compile_targets_and_phases(  # noqa: C901
     assembly_orientation: list[float],
     robots: list[dict[str, Any]],
     axial_transport: dict[str, dict] | None = None,
+    insertion_robots: dict[str, str] | None = None,
 ) -> tuple[list[dict], list[dict], list[dict], list[str], list[str]]:
     if assembly == 'beam' and bool(spec.get('continuous_physics', False)):
         from roboassemblybench.core.beam_physical_compiler import (
@@ -4350,11 +4372,6 @@ def _compile_targets_and_phases(  # noqa: C901
             'orientation-first steps and tolerance '
             'must be non-negative.'
         )
-    transport_tcp_height = _transport_tcp_height(
-        spec,
-        pickup_origin=pickup_origin,
-        assembly_origin=assembly_origin,
-    )
 
     def add_transport_clearance_targets(
         *,
@@ -4363,6 +4380,9 @@ def _compile_targets_and_phases(  # noqa: C901
         destination_position: list[float],
         destination_orientation: list[float],
     ) -> tuple[list[str], str, list[str], str]:
+        transport_tcp_height = _transport_tcp_height(
+            spec, pickup_origin=pickup_origin, assembly_origin=assembly_origin, part_id=part_id
+        )
         source_position, source_orientation = _part_pickup_pose(
             parts_by_id[part_id],
             pickup_origin=pickup_origin,
@@ -4731,8 +4751,10 @@ def _compile_targets_and_phases(  # noqa: C901
         base_part_id: base_lock_position_tolerance,
     }
 
+    insertion_robots = insertion_robots or {}
     for step_index, step in enumerate(task['assembly_steps']):
         part_id = str(step['move_part'])
+        inserting_robot = insertion_robots.get(part_id, assembly_robot)
         object_name = f'fabrica_{assembly}_{part_id}'
         prefix = f'assemble_{step_index:02d}_part_{part_id}'
         path = list(reversed(step['disassembly_path']))
@@ -4791,7 +4813,7 @@ def _compile_targets_and_phases(  # noqa: C901
         _append_pick_and_attach_phases(
             phases,
             prefix=prefix,
-            robot=assembly_robot,
+            robot=inserting_robot,
             object_name=object_name,
             grasp=step['move_grasp'],
             part=parts_by_id[part_id],
@@ -4824,8 +4846,8 @@ def _compile_targets_and_phases(  # noqa: C901
             close_gate_recenter_gap_gain=close_gate_recenter_gap_gain,
             close_gate_recenter_max_step=close_gate_recenter_max_step,
             prealign_steps=move_above_prealign_steps,
-            prealign_joint_positions=prealign_joint_positions_by_robot.get(assembly_robot),
-            prealign_shoulder_pan=prealign_shoulder_pan_by_robot.get(assembly_robot),
+            prealign_joint_positions=prealign_joint_positions_by_robot.get(inserting_robot),
+            prealign_shoulder_pan=prealign_shoulder_pan_by_robot.get(inserting_robot),
             fixture_release_after_steps=fixture_release_after_steps,
             fixture_lock_target=None,
         )
@@ -4833,7 +4855,7 @@ def _compile_targets_and_phases(  # noqa: C901
             _append_transport_phase(
                 phases,
                 phase_name=f'{prefix}_pickup_departure_{departure_index:02d}',
-                robot=assembly_robot,
+                robot=inserting_robot,
                 object_name=object_name,
                 target_name=departure_target,
                 insertion=False,
@@ -4844,7 +4866,7 @@ def _compile_targets_and_phases(  # noqa: C901
         _append_transport_phase(
             phases,
             phase_name=f'{prefix}_pickup_clearance',
-            robot=assembly_robot,
+            robot=inserting_robot,
             object_name=object_name,
             target_name=pickup_clearance,
             insertion=False,
@@ -4856,7 +4878,7 @@ def _compile_targets_and_phases(  # noqa: C901
             _append_transport_phase(
                 phases,
                 phase_name=f'{prefix}_transport_{transport_index:02d}',
-                robot=assembly_robot,
+                robot=inserting_robot,
                 object_name=object_name,
                 target_name=transport_target,
                 insertion=False,
@@ -4867,7 +4889,7 @@ def _compile_targets_and_phases(  # noqa: C901
         _append_transport_phase(
             phases,
             phase_name=f'{prefix}_assembly_clearance',
-            robot=assembly_robot,
+            robot=inserting_robot,
             object_name=object_name,
             target_name=assembly_clearance,
             insertion=False,
@@ -4879,7 +4901,7 @@ def _compile_targets_and_phases(  # noqa: C901
             _append_transport_phase(
                 phases,
                 phase_name=f'{prefix}_assembly_approach_{approach_index:02d}',
-                robot=assembly_robot,
+                robot=inserting_robot,
                 object_name=object_name,
                 target_name=approach_target,
                 insertion=False,
@@ -4890,7 +4912,7 @@ def _compile_targets_and_phases(  # noqa: C901
         _append_transport_phase(
             phases,
             phase_name=f'{prefix}_transport_hover',
-            robot=assembly_robot,
+            robot=inserting_robot,
             object_name=object_name,
             target_name=hover_name,
             insertion=False,
@@ -5032,7 +5054,7 @@ def _compile_targets_and_phases(  # noqa: C901
             _append_transport_phase(
                 phases,
                 phase_name=f'{prefix}_insert_{waypoint_index:02d}',
-                robot=assembly_robot,
+                robot=inserting_robot,
                 object_name=object_name,
                 target_name=waypoint_name,
                 insertion=True,
@@ -5107,15 +5129,15 @@ def _compile_targets_and_phases(  # noqa: C901
         _append_release_and_retreat(
             phases,
             prefix=prefix,
-            robot=assembly_robot,
+            robot=inserting_robot,
             object_name=object_name,
             final_target=final_targets[part_id],
             assembled_objects=assembled_objects,
             retreat_offset=release_retreat_offset(insertion_axis),
-            park_offset=post_release_park_offset(assembly_robot),
-            park_workspace_center=post_release_park_workspace_center(assembly_robot),
+            park_offset=post_release_park_offset(inserting_robot),
+            park_workspace_center=post_release_park_workspace_center(inserting_robot),
             park_minimum_planar_radius=post_release_park_minimum_planar_radius,
-            park_joint_positions=post_release_park_joint_positions(assembly_robot),
+            park_joint_positions=post_release_park_joint_positions(inserting_robot),
             park_joint_position_tolerance=post_release_park_joint_position_tolerance,
             park_timeout_steps=post_release_park_timeout_steps,
             lock_position_tolerance=release_position_tolerance,
@@ -5504,6 +5526,8 @@ def _canonical_translation_constraints(
     assembly_target_names: list[str],
     workspace_offset: list[float],
     robots: list[dict[str, Any]],
+    insertion_robots: dict[str, str],
+    support_bindings: dict[str, dict],
 ) -> dict[str, list[dict[str, Any]]]:
     objects_by_name = {str(entry['name']): entry for entry in generated_objects}
     targets_by_name = {str(entry['name']): entry for entry in targets}
@@ -5574,7 +5598,7 @@ def _canonical_translation_constraints(
         part_id: str(
             spec.get('base_robot', 'franka_right')
             if part_id == base_part
-            else spec.get('assembly_robot', 'franka_left')
+            else insertion_robots.get(part_id, spec.get('assembly_robot', 'franka_left'))
         )
         for part_id in grasp_by_part
     }
@@ -5602,7 +5626,9 @@ def _canonical_translation_constraints(
             tcp_points_by_robot.setdefault(robot_name_by_part[part_id], []).append(_add(tcp_position, workspace_offset))
 
         if group_name == 'assembly_base' and assembly == 'plumbers_block' and spec.get('continuous_physics'):
-            from roboassemblybench.core.plumbers_support import support_grasp_settings
+            from roboassemblybench.tasks.fabrica.plumbers_support import (
+                support_grasp_settings,
+            )
 
             support = support_grasp_settings(spec)
             if support['enabled']:
@@ -5622,6 +5648,17 @@ def _canonical_translation_constraints(
                 tcp_points_by_robot.setdefault(robot_name_by_part[base_part], []).extend(
                     [support_position, _add(support_position, outward)]
                 )
+        elif group_name == 'assembly_base':
+            for binding in support_bindings.values():
+                part_id = binding['object'].removeprefix(f'fabrica_{assembly}_')
+                target = targets_by_name[f'part_{part_id}_assembled']
+                grasp = binding['grasp']
+                position, orientation = _tcp_pose_for_object_pose(
+                    object_position=target['position'], object_orientation=target['orientation'], grasp=grasp
+                )
+                position = _add(position, workspace_offset)
+                outward = _quat_rotate(orientation, [0.0, 0.0, -grasp['approach_distance_m']])
+                tcp_points_by_robot.setdefault(binding['robot'], []).extend([position, _add(position, outward)])
 
         if group_name == 'start_parts':
             for part_id, grasp in grasp_by_part.items():
@@ -5955,6 +5992,12 @@ def _apply_ik_execution_policy(phases: list[dict[str, Any]], spec: dict[str, Any
                 local_skill.update(copy.deepcopy(close_gate_policy))
 
 
+def _plumbers_support_settings(spec):
+    from roboassemblybench.tasks.fabrica.plumbers_support import support_grasp_settings
+
+    return support_grasp_settings(spec)
+
+
 def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
     from roboassemblybench.core.rl.recipe import (
         compile_precision_insertions,
@@ -5972,6 +6015,10 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
         and beam_spec.get('assembly') == 'beam'
         and bool(beam_spec.get('continuous_physics', False))
     ):
+        if beam_spec.get('physical_support'):
+            raise ValueError(
+                'Beam retains coordinated_support_plan; physical_support would duplicate its support graph'
+            )
         from roboassemblybench.core.beam_physical_compiler import (
             compile_continuous_beam_recipe,
         )
@@ -6028,11 +6075,13 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(robots, list):
         raise ValueError('robots must be a list.')
     robot_platform = _recipe_robot_platform(spec=spec, robots=robots)
-    plumbers_physics = assembly == 'plumbers_block' and bool(spec.get('continuous_physics', False))
-    if bool(spec.get('continuous_physics', False)) and not plumbers_physics:
-        raise ValueError('continuous_physics is supported for UR5e plumbers_block and the dedicated Beam compiler.')
-    if plumbers_physics and robot_platform != 'ur5e':
-        raise ValueError('Continuous plumbers physics currently requires UR5e with Robotiq 2F-85.')
+    physical_execution = bool(spec.get('continuous_physics', False))
+    if physical_execution and robot_platform != 'ur5e':
+        raise ValueError('Canonical continuous physics requires UR5e with Robotiq 2F-85.')
+    if spec.get('physical_support') and not physical_execution:
+        raise ValueError('physical_support requires continuous_physics')
+    if assembly != 'plumbers_block' and (spec.get('physical_base_support') or {}).get('enabled'):
+        raise ValueError('physical_base_support is a Plumbers grasp; author physical_support for this task')
     _apply_robot_pose_overrides(robots=robots, spec=spec)
     _apply_robot_home_joint_overrides(robots=robots, spec=spec)
     _normalize_initial_joint_positions(robots=robots)
@@ -6063,17 +6112,16 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
     reverse_part0 = apply_part0_reverse_insertion(task, spec)
-    if plumbers_physics:
-        from roboassemblybench.core.plumbers_physical import (
-            align_plumbers_base_grasps_to_pads,
-            align_plumbers_move_grasps_to_pads,
-            raise_plumbers_insertion_entries,
+    if physical_execution:
+        from roboassemblybench.core.physical.grasp_geometry import (
+            align_base_grasps_to_pads,
+            align_move_grasps_to_pads,
+            extend_insertion_entries,
         )
-        from roboassemblybench.core.plumbers_support import support_grasp_settings
 
-        align_plumbers_base_grasps_to_pads(task, spec)
-        align_plumbers_move_grasps_to_pads(task, spec)
-        raise_plumbers_insertion_entries(task, spec)
+        align_base_grasps_to_pads(task, spec)
+        align_move_grasps_to_pads(task, spec)
+        extend_insertion_entries(task, spec)
     (
         pickup_origin,
         pickup_orientation,
@@ -6112,7 +6160,7 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
         position=board_origin,
         friction=0.5,
     )
-    if plumbers_physics:
+    if physical_execution:
         # Static triangle collision preserves the perforated plate geometry and
         # avoids the passive base rocking measured with the authored SDF board.
         board_object['collision_approximation'] = 'none'
@@ -6195,6 +6243,14 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
         pickup_orientation=pickup_orientation,
         assembly_orientation=assembly_orientation,
     )
+    support_bindings, hold_between_insertions = {}, False
+    if physical_execution and assembly != 'plumbers_block':
+        from roboassemblybench.core.physical.bindings import canonical_support_bindings
+
+        support_bindings, hold_between_insertions = canonical_support_bindings(spec, task, robots)
+    insertion_robots = {
+        prefix.split('_part_', 1)[1]: binding['inserting_robot'] for prefix, binding in support_bindings.items()
+    }
     (targets, phases, success, pickup_target_names, assembly_target_names,) = _compile_targets_and_phases(
         assembly=assembly,
         task=task,
@@ -6205,11 +6261,36 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
         assembly_orientation=assembly_orientation,
         robots=robots,
         axial_transport=axial_transport,
+        insertion_robots=insertion_robots,
     )
-    if plumbers_physics:
-        from roboassemblybench.core.plumbers_physical import apply_plumbers_physics
+    support_plan = {'stages': {}, 'hold_between_insertions': False}
+    if physical_execution:
+        from roboassemblybench.core.physical.compiler import (
+            compile_physical_phases,
+            finalize_physical_phases,
+        )
 
-        apply_plumbers_physics(phases, success=success, spec=spec)
+        objects = {str(part['part_id']): f'fabrica_{assembly}_{part["part_id"]}' for part in task['parts']}
+        compile_physical_phases(
+            phases,
+            success=success,
+            spec=spec,
+            object_names=objects,
+            fixture_settle_name='plumbers_fixture_settle'
+            if assembly == 'plumbers_block'
+            else f'{assembly}_fixture_settle',
+        )
+        if assembly == 'plumbers_block':
+            from roboassemblybench.tasks.fabrica.plumbers import apply_support_plan
+
+            apply_support_plan(phases, spec=spec)
+        else:
+            from roboassemblybench.core.physical.bindings import apply_task_support
+
+            support_plan = apply_task_support(
+                phases, spec=spec, robots=robots, bindings=support_bindings, hold=hold_between_insertions
+            )
+        finalize_physical_phases(phases, spec=spec, object_names=objects)
         if reverse_part0 is not None and reverse_part0['weak_side_close']:
             close = next(p for p in phases if p['name'] == 'assemble_00_part_0_close_and_attach')
             close['local_skill']['close_force_weak_side_preload'] = True
@@ -6232,11 +6313,11 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
             if not phases or not str(phases[-1].get('name', '')).endswith('_retreat'):
                 raise ValueError('skip_terminal_retreat requires the canonical phase graph to end in a retreat phase.')
             phases = phases[:-1]
-    if not bool(spec.get('continuous_physics', False)) or plumbers_physics:
+    if not bool(spec.get('continuous_physics', False)) or physical_execution:
         _apply_idle_robot_home_policy(phases, spec=spec, robots=robots)
         _apply_ik_execution_policy(phases, spec)
-    if plumbers_physics:
-        from roboassemblybench.core.plumbers_support import add_terminal_joint_home
+    if physical_execution:
+        from roboassemblybench.core.physical.terminal import add_terminal_joint_home
 
         add_terminal_joint_home(phases, spec=spec, robots=robots)
     part_names = [f'fabrica_{assembly}_{part["part_id"]}' for part in task['parts']]
@@ -6250,6 +6331,8 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
         assembly_target_names=assembly_target_names,
         workspace_offset=workspace_offset,
         robots=robots,
+        insertion_robots=insertion_robots,
+        support_bindings=support_bindings,
     )
     generated_randomization = _default_domain_randomization(
         spec=spec,
@@ -6295,15 +6378,17 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
         # average above. Let the ordinary collector execute the full graph;
         # individual phase timeouts and explicit worker caps still apply.
         (sum(int(phase.get('timeout_steps') or resolved.get('phase_timeout_steps') or 1200) for phase in phases) + 240)
-        if plumbers_physics
+        if physical_execution
         else 0,
     )
     resolved['fabrica_canonical_resolved'] = {
         'assembly': assembly,
-        'continuous_physics': plumbers_physics,
-        'physical_idle_hold_anchor': plumbers_physics and spec.get('physical_idle_hold_anchor', False),
-        'physical_base_support': support_grasp_settings(spec) if plumbers_physics else {'enabled': False},
-        'grasp_execution_mode': 'pure_physical_grasp' if plumbers_physics else 'fixed_joint',
+        'continuous_physics': physical_execution,
+        'physical_idle_hold_anchor': physical_execution and spec.get('physical_idle_hold_anchor', False),
+        'physical_base_support': _plumbers_support_settings(spec)
+        if assembly == 'plumbers_block' and physical_execution
+        else {'enabled': False},
+        'grasp_execution_mode': 'pure_physical_grasp' if physical_execution else 'fixed_joint',
         'robot_platform': robot_platform,
         'robot_pose_overrides': copy.deepcopy(spec.get('robot_pose_overrides', {})),
         'robot_home_joint_overrides': copy.deepcopy(spec.get('robot_home_joint_overrides', {})),
@@ -6516,13 +6601,13 @@ def compile_fabrica_canonical_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     }
     if reverse_part0 is not None:
         resolved['fabrica_canonical_resolved']['part0_reverse_insertion'] = reverse_part0
+    if support_plan['stages']:
+        resolved['fabrica_canonical_resolved']['physical_support'] = support_plan
     if axial_transport:
         resolved['fabrica_canonical_resolved']['free_axial_transport'] = axial_transport
     resolved = compile_precision_insertions(resolved, precision)
-    if assembly == 'plumbers_block' and spec.get('continuous_physics'):
-        from roboassemblybench.core.plumbers_physical import (
-            apply_plumbers_wait_step_limit,
-        )
+    if physical_execution:
+        from roboassemblybench.core.physical.compiler import apply_wait_step_limit
 
-        resolved = apply_plumbers_wait_step_limit(resolved, spec)
+        resolved = apply_wait_step_limit(resolved, spec)
     return resolved

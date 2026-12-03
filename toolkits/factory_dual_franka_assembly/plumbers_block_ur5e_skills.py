@@ -9,9 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from toolkits.factory_dual_franka_assembly.close_force_stability import (
-    close_force_qualification,
-)
+from roboassemblybench.core.physical.close_stability import close_force_qualification
 from toolkits.factory_dual_franka_assembly.planner_primitives import (
     compose_pose,
     euler_xyz_to_quat,
@@ -208,6 +206,8 @@ class UR5eAssemblyAtomicSkillAdapter:
         tracked_objects: dict,
         checkpoint_path: str | None = None,
     ) -> dict | None:
+        from roboassemblybench.core.physical.support import phase_support
+
         del checkpoint_path
         spec = {**self.spec, **dict(skill_spec)}
         skill_name = str(spec.get('name', ''))
@@ -235,13 +235,11 @@ class UR5eAssemblyAtomicSkillAdapter:
                     diagnostics=setup_failure,
                 )
 
-        support = phase_spec.get('plumbers_base_support')
+        support = phase_support(phase_spec)
         if support and robot_name == support['inserting_robot']:
-            from toolkits.factory_dual_franka_assembly.plumbers_support import (
-                base_support_status,
-            )
+            from roboassemblybench.core.physical.support_runtime import support_status
 
-            support_status = base_support_status(task, support)
+            support_status = support_status(task, support)
             if support_status.get('failure'):
                 return self._failure_or_hold(
                     task,
@@ -1118,6 +1116,10 @@ class UR5eAssemblyAtomicSkillAdapter:
                     'tolerance_steps': tolerance_steps,
                     'retried_with_measured_state': retried_with_measured_state,
                     'last_backtrack_ratio': ik_backtrack_ratio,
+                    'ik_target_position': ik_target_pose['position'].tolist(),
+                    'ik_target_orientation': ik_target_pose['orientation'].tolist(),
+                    'reference_q': None if reference_q is None else reference_q.tolist(),
+                    'current_q': None if current_q is None else current_q.tolist(),
                 },
             )
         branch_reference_q = self._ik_branch_reference_q(
@@ -3829,12 +3831,10 @@ class UR5eAssemblyAtomicSkillAdapter:
     def _free_space_stage_target(*, current, target, object_pose, spec):
         stage = spec['free_space_stage']
         result = {k: np.asarray(target[k], dtype=float).copy() for k in ('position', 'orientation')}
-        if stage == 'lift':
+        if stage in ('lift', 'height'):
             result = {k: np.asarray(current[k], dtype=float).copy() for k in ('position', 'orientation')}
-            result['position'][2] = max(
-                result['position'][2],
-                float(object_pose['position'][2]) + float(spec['coarse_tcp_height_above_base_origin_m']),
-            )
+            height = float(object_pose['position'][2]) + float(spec['coarse_tcp_height_above_base_origin_m'])
+            result['position'][2] = max(result['position'][2], height) if stage == 'lift' else height
         elif stage == 'orient':
             result['position'] = np.asarray(current['position'], dtype=float).copy()
         elif stage == 'transfer':
@@ -3883,6 +3883,26 @@ class UR5eAssemblyAtomicSkillAdapter:
             )
             if reference_pose is None:
                 return self._failure_or_hold(task, robot_name, spec, 'free_space_fk_unavailable')
+            position_lead, orientation_lead = pose_error(
+                current_position=current_pose['position'],
+                current_orientation=current_pose['orientation'],
+                target_position=reference_pose['position'],
+                target_orientation=reference_pose['orientation'],
+            )
+            if (
+                position_lead > settings['grasp_drive_position_lookahead']
+                or orientation_lead > settings['grasp_drive_orientation_lookahead']
+                or np.max(np.abs(reference_q - current_q)) > settings['grasp_drive_joint_lookahead']
+            ):
+                # A small joint discrepancy can still produce a large TCP gap.
+                # An empty controller takes over at measured joints once; do
+                # not inherit an out-of-window reference from legacy retreat.
+                reference_q = current_q.copy()
+                reference_pose = self._grasp_command_fk_pose(
+                    task=task, robot_name=robot_name, spec=spec, command_q=reference_q
+                )
+                if reference_pose is None:
+                    return self._failure_or_hold(task, robot_name, spec, 'free_space_fk_unavailable')
             # Legacy empty-arm idle commands are not recorded in this cache.
             # Re-anchor continuity once when taking over from that controller;
             # subsequent steps integrate only accepted, published references.
@@ -4089,6 +4109,11 @@ class UR5eAssemblyAtomicSkillAdapter:
             step=int(task.step_counter),
             pose_source='published_joint_fk',
         )
+        if spec.get('physical_rotation_governor') is False:
+            # Switching reference controllers must not leave a hidden rotation
+            # endpoint for the next servo phase. Grasp anchors stay unchanged.
+            for key in ('rotation_command_state', 'rotation_published_state', 'rotation_command_pending'):
+                saved.pop(key, None)
         self._last_targets[phase_key] = {**command_pose, 'target_q': target_q.copy()}
         # Finish at rest, so handing off to a hold cannot drop a moving command
         # to zero velocity. The original object/static completion checks remain.
@@ -4140,7 +4165,7 @@ class UR5eAssemblyAtomicSkillAdapter:
         return np.linalg.norm(state.get('velocity', [0.0, 0.0, 0.0])) <= 1e-6
 
     def _physical_rotation_target(self, *, task, robot_name, spec, current_pose, target_pose, command_pose):
-        from toolkits.factory_dual_franka_assembly.physical_rotation_command import (
+        from roboassemblybench.core.physical.rotation_command import (
             bounded_rotation_command,
         )
 
@@ -4197,9 +4222,7 @@ class UR5eAssemblyAtomicSkillAdapter:
                 )
 
     def _commit_physical_rotation(self, *, task, robot_name, spec, saved, command_pose, published_pose):
-        from toolkits.factory_dual_franka_assembly.physical_rotation_command import (
-            rotation_vector,
-        )
+        from roboassemblybench.core.physical.rotation_command import rotation_vector
 
         pending = saved.get('rotation_command_pending')
         if pending is None or pending['state']['step'] != int(task.step_counter) or command_pose is None:
@@ -4493,9 +4516,7 @@ class UR5eAssemblyAtomicSkillAdapter:
         return {**spec, 'hold_force_motion_scale': control['motion_scale']}, None
 
     def _update_loaded_hold_force(self, *, task, robot_name, saved, attachment):
-        from toolkits.factory_dual_franka_assembly.physical_hold_force import (
-            hold_force_command,
-        )
+        from roboassemblybench.core.physical.hold_force import hold_force_command
 
         state = saved.setdefault('loaded_force_state', {})
         if state.get('step') == int(task.step_counter):
@@ -9301,6 +9322,7 @@ class UR5eAssemblyAtomicSkillAdapter:
             'require_dual_force_contact',
             'require_pair_force_contact',
             'require_opposing_force_contact',
+            'physical_contact_geometry',
             'contact_box_min_half_extent',
             'continuous_physics',
             'measure_force_contact',

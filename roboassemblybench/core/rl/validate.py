@@ -21,8 +21,13 @@ class QualificationConfig:
     lead_in_decisions: int = 0
     align_decisions: int = 0
     probe_axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    retreat_axis: tuple[float, float, float] = (0.0, 0.0, -1.0)
+    retreat_force_target_N: float | None = None
+    constrain_probe_to_bores: bool = True
 
     def __post_init__(self):
+        if type(self.constrain_probe_to_bores) is not bool:
+            raise ValueError('constrain_probe_to_bores must be boolean')
         for field in ('reset_trials', 'hold_decisions', 'probe_decisions', 'dwell_decisions', 'retreat_decisions'):
             if type(getattr(self, field)) is not int or getattr(self, field) < 1:
                 raise ValueError(f'{field} must be a positive integer')
@@ -31,10 +36,20 @@ class QualificationConfig:
         for field in ('lead_in_decisions', 'align_decisions'):
             if type(getattr(self, field)) is not int or getattr(self, field) < 0:
                 raise ValueError(f'{field} must be a nonnegative integer')
-        axis = np.asarray(self.probe_axis, dtype=float)
-        if axis.shape != (3,) or not np.all(np.isfinite(axis)) or np.linalg.norm(axis) < 1e-9:
-            raise ValueError('probe_axis must be a finite nonzero three-vector')
-        object.__setattr__(self, 'probe_axis', tuple((axis / np.linalg.norm(axis)).tolist()))
+        for field in ('probe_axis', 'retreat_axis'):
+            axis = np.asarray(getattr(self, field), dtype=float)
+            if axis.shape != (3,) or not np.all(np.isfinite(axis)) or np.linalg.norm(axis) < 1e-9:
+                raise ValueError(f'{field} must be a finite nonzero three-vector')
+            object.__setattr__(self, field, tuple((axis / np.linalg.norm(axis)).tolist()))
+        target = self.retreat_force_target_N
+        if target is not None and (
+            isinstance(target, bool)
+            or not isinstance(target, (int, float))
+            or not np.isfinite(target)
+            or target <= 0
+            or target >= self.probe_contact_N
+        ):
+            raise ValueError('retreat_force_target_N must be positive and below probe_contact_N')
 
 
 def qualify(env, snapshot_path, output_path, *, config=None):
@@ -47,6 +62,7 @@ def qualify(env, snapshot_path, output_path, *, config=None):
     alignment, lead_in = [], []
     info = None
     failure = None
+    probe_controller = probe_alignment = None
     try:
         # Repeated reset is part of qualification: warm-start forces cannot be
         # faked by restoring an old contact buffer or grasp-valid boolean.
@@ -63,12 +79,12 @@ def qualify(env, snapshot_path, output_path, *, config=None):
             # Resolve the coarse precontact entry error before a straight
             # unlearned probe. No pose writes or safety bypasses are involved.
             env.controller.guidance = True
+            env.controller.alignment_only = True
             for _ in range(config.align_decisions):
                 _, _, terminal, truncated, info = env.step(np.zeros(6))
                 alignment.append(info)
                 if terminal or truncated:
                     raise RuntimeError(info.get('failure') or 'Precontact alignment terminated unexpectedly')
-            env.controller.guidance = False
         # Open sockets need a bounded lead-in before a lateral sidewall probe.
         # The ordinary physical force/contact/slip guards remain active.
         for _ in range(config.lead_in_decisions):
@@ -78,6 +94,17 @@ def qualify(env, snapshot_path, output_path, *, config=None):
             lead_in.append(info)
             if terminal or truncated:
                 raise RuntimeError(info.get('failure') or 'Probe lead-in terminated unexpectedly')
+        # Retain lateral alignment during lead-in. The wall probe itself must
+        # remain unopposed by a geometric recentering command.
+        env.controller.guidance = False
+        env.controller.alignment_only = False
+        if not config.constrain_probe_to_bores:
+            # An intentional wall-load test must be able to reach the wall.
+            # Keep force/slip guards; restore the normal bore guard afterwards.
+            probe_controller = env.controller
+            probe_alignment = probe_controller.axis_alignment
+            probe_controller.axis_alignment = None
+            probe_controller.last_sample_step = None
         # Probe along the configured axis, then withdraw from contact. This
         # validates compliance separately from assembly success.
         for _ in range(config.probe_decisions):
@@ -101,13 +128,22 @@ def qualify(env, snapshot_path, output_path, *, config=None):
             env.controller.alignment_only = True
         for _ in range(config.retreat_decisions):
             action = np.zeros(6)
-            action[2] = -config.probe_action
+            action[:3] = config.probe_action * np.asarray(config.retreat_axis)
             _, _, terminal, truncated, info = env.step(action)
             relief.append(info)
             if terminal or truncated:
                 raise RuntimeError(info.get('failure') or 'Retreat test terminated unexpectedly')
+            if (
+                config.retreat_force_target_N is not None
+                and np.linalg.norm(info['wrench_world'][:3]) <= config.retreat_force_target_N
+            ):
+                break  # A sidewall probe must not back into the opposite wall.
     except (ValueError, RuntimeError, KeyError) as exc:
         failure = str(exc)
+    finally:
+        if probe_controller is not None:
+            probe_controller.axis_alignment = probe_alignment
+            probe_controller.last_sample_step = None
     excitation = lead_in + contact
     peak = max((np.linalg.norm(x['wrench_world'][:3]) for x in excitation), default=0.0)
     last_force = np.linalg.norm(relief[-1]['wrench_world'][:3]) if relief else None
@@ -136,6 +172,7 @@ def qualify(env, snapshot_path, output_path, *, config=None):
         task_contract=env.binding.policy_contract(),
         qualification_config=asdict(config),
         snapshot_sha256=hashlib.sha256(Path(snapshot_path).read_bytes()).hexdigest(),
+        physics_contract=getattr(env, 'physics_contract', None),
         scope='real_grasp_and_outer_admittance_only',
         benchmark_success=False,
         peak_insertion_force_N=float(peak),
@@ -176,8 +213,8 @@ def evaluate(env, model, *, episodes, output_path):
                 with (Path(output_path).parent / 'evaluation_trace.jsonl').open('a') as handle:
                     handle.write(json.dumps(dict(episode=i, **info)) + '\n')
         results.append(dict(episode=i, reward=reward_sum, **info))
-        print(f'[insertion-eval] episode={i} local_seated={info["local_seated"]} failure={info["failure"]}', flush=True)
         Path(output_path).with_name('evaluation_episodes.json').write_text(json.dumps(results, indent=2))
+        print(f'[insertion-eval] episode={i} local_seated={info["local_seated"]} failure={info["failure"]}', flush=True)
     payload = dict(
         episodes=results,
         local_held_successes=sum(int(x['local_seated']) for x in results),

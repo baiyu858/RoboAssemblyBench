@@ -21,6 +21,9 @@
 | `recipe.py`、`integration.py` | 多阶段编译及策略派发 |
 | `cli.py` | 资源保护、训练流水线、局部续跑和完整流程验证 |
 | `legacy.py` | 第一版实验权重和快照的读取兼容；仅此文件记录旧物体身份 |
+| `planning.py`、`acceptance.py` | 独立策略准备、任务协议及释放后的多回合验收 |
+
+物理阶段编译和任务支撑现在由 `core/physical/` 提供；任务专用换抓与释放动作位于 `tasks/fabrica/`。七项任务的策略准备、通用支撑字段、验收规则和操作入口见 [共用物理执行文档](../../../docs/fabrica_shared_physical_execution.md)。
 
 `toolkits/factory_dual_franka_assembly/part0_rl` 已移除，不保留转发包。工具层的局部技能执行器调用本库，底层 UR5e 驱动暂由原有原子技能实现提供。
 
@@ -82,7 +85,7 @@ fabrica_canonical:
         contact_objects: [fabrica_example_0, fabrica_example_2]
 ```
 
-这是配置片段，需与实际 assembly/物体名及训练权重对应。当前 plumbers `@rl` recipe 为 `'0'`、`'1'`、`'4'` 配置各自的试训权重；完整连续装配尚未通过。其他任务如果仍使用 fixed joint、物体锁定或运动学搬运，必须先建立真实物理抓取环境，本库不会把它们自动转换成已验证的物理任务。
+这是配置片段，需与实际 assembly/物体名及训练权重对应。当前 plumbers `@rl` recipe 为 `'0'`、`'1'`、`'4'` 配置各自的权重，已有布局的完整连续装配验证记录；单次通过不表示策略成功率已经达标。其他任务须显式启用连续物理模式、配置真实支撑并训练和验收各自策略。
 
 完整流程的 RL 技能可通过 `completion_stable_steps` 指定执行时的连续就位确认窗口；`InsertionController` 接受同名参数，未指定时使用权重配置的 `seated_stable_steps`。该覆盖只改变何时确认局部就位，不修改模型输入、动作、几何/受力门槛或 `controller_config`，原有权重配置一致性和摘要校验保留。当前 plumbers `@rl` 的 `physical_wait_step_limit: 30` 会在最终阶段图中生成这个执行字段，训练默认值仍为 96 步。
 
@@ -121,6 +124,8 @@ conda run --no-capture-output -n internutopia311 \
 ```
 
 模式包括 `capture`、`validate`、`baseline`、`train`、`play`、`resume`、`full`、`pipeline`。`--binding task.json` 可为自定义任务提供完整描述。`capture` 执行正常前置流程，在选定入口停下；不将入口采集标为装配成功。
+
+`capture --video` 保留前置流程视频；不录像时关闭相机和周期渲染。阶段切换会更新 `flow_checkpoint.json`；可用 `capture --flow-snapshot <文件>` 从该真实状态继续调试，目前流程续跑按 240 Hz 重建。重置后重新建立接触并检查夹持，原有抓取参考点保留。局部续跑不等于从头完成装配。
 
 `validate` 先验证复位后的真实夹持、受力退让和后退卸力。`QualificationConfig` 可调整探测决策数、动作和接触力，硬保护由控制器继续执行。PPO 训练要求资格报告的快照 SHA、控制参数和任务协议都匹配。
 
@@ -178,6 +183,17 @@ conda run --no-capture-output -n internutopia311 \
 
 `precision_insertion.<stage>.released_axial_rotation` 可配置物件局部轴 `axis` 和自转公差 `twist_tolerance_rad`。启用时，对目标与当前姿态的相对四元数做 swing/twist 分解：`released_rotation_tolerance` 约束轴线倾斜，自转由 `twist_tolerance_rad` 单独约束。未配置时仍检查原有总转角。
 
+Car 轮件的释放判据另外显式启用 `free_axial_spin`：位置使用轴上固定 CAD 基准，速度稳定性只投影掉允许的轴向自转，仍检查全部平移和横向角速度。原始速度保留在记录中。未启用的任务保持原检查。
+
+局部环境必须恢复完整阶段图中的稳定化策略。新资格报告和权重记录 `physics_contract.stabilization_thresholds`；训练拒绝不同物理契约的资格或续训权重，实际策略接管时核对原生属性。`pipeline --qualification <文件>` 可复用精确匹配的资格报告，仍执行哈希、配置、任务绑定及物理契约检查。
+
+`binding.socket_goal_target` 可指定孔座的名义装配目标。插入入口和终点先转换到该名义孔座坐标系，再随实际孔座运动，避免孔座自身装配误差与插入目标冲突。省略时保持原入口捕获的局部目标；此字段进入策略契约，不能混用不同定义的权重。
+
 当释放后的目标姿态只需约束轴倾斜时，将 `twist_tolerance_rad` 设为 `3.141592653589793`（π）。自转误差取最短等效角 `[0, π]`，因此该设置接受任意轴向自转；仍保留 `axis` 和倾斜公差。当前 plumbers `@rl` 两根销使用此设置，释放稳定窗口与抓取过程的角度保护独立保留。
 
 该选项只作用于该次插入之后的释放稳定检查和最终成功判定，不改变夹持就位控制、抓取滑移保护、权重或固定位置参考点。诊断保留总转角 `orientation_error`，并增加 `orientation_tolerance_mode: swing_twist`、`swing_error/swing_tolerance` 和 `twist_error/twist_tolerance`，单位均为弧度。
+
+资格探测方向与退回方向可独立配置：`qualification_config.probe_axis` / `retreat_axis` 使用插入局部坐标。默认退回沿负插入轴；侧壁探测可指定其反方向，并设置 `retreat_force_target_N`，实际接触力降到该值时停止，避免退到对侧壁。门槛必须小于接触探测目标；这些参数不改变训练和任务执行的力、力矩或成功条件。
+
+
+当 `qualification_config.align_decisions > 0` 时，资格测试先进行横向和转角预对齐，并在前送期间保留这两项修正；前送动作仍由探测指令提供。侧壁探测与停留期间关闭几何引导，避免回正抵消探测动作；退让时恢复只对齐、不前送的引导。这样可避免入口误差略超过送入门槛，或前送中误差累积后，始终未到达真实接触区。

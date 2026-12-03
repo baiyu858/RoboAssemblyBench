@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-
 DEFAULT_FACTORY_INSERT_CHECKPOINT = 'checkpoints/Factory/test/nn/Factory.pth'
 DEFAULT_FABRICA_FIXPLUG_PLUMBERS_BLOCK_CHECKPOINT = (
     'roboassemblybench/assets/Fabrica/checkpoints/plumbers_block_fixplug_rl/sr_gen_plumbers_block.pth'
@@ -131,9 +130,7 @@ def probe_factory_insert_rl_backend(spec: dict, task=None) -> dict[str, Any]:
     elif backend in {'fabrica_fixplug', 'fabrica_fixplug_isaacgym', 'fabrica_isaacgym_fixplug'}:
         default_checkpoint = DEFAULT_FABRICA_FIXPLUG_PLUMBERS_BLOCK_CHECKPOINT
         dependencies = ('torch',)
-        default_adapter = (
-            'toolkits.factory_dual_franka_assembly.factory_insert_adapter:FabricaFixPlugPolicyAdapter'
-        )
+        default_adapter = 'toolkits.factory_dual_franka_assembly.factory_insert_adapter:FabricaFixPlugPolicyAdapter'
         default_observation_space = 3
         default_action_space = 3
     else:
@@ -221,7 +218,14 @@ class LocalSkillExecutor:
                 tracked_objects=tracked_objects,
                 default_adapter=default_adapter,
             )
-        elif skill_name in {'contact_insert_rl', 'factory_insert_rl', 'fabrica_fixplug_rl', 'fabrica_insert_rl', 'insert_rl', 'insert'}:
+        elif skill_name in {
+            'contact_insert_rl',
+            'factory_insert_rl',
+            'fabrica_fixplug_rl',
+            'fabrica_insert_rl',
+            'insert_rl',
+            'insert',
+        }:
             result = self._factory_insert_rl_action(
                 task=task,
                 robot_name=robot_name,
@@ -328,7 +332,7 @@ class LocalSkillExecutor:
             consumed=True,
             status='active',
             reason='adapter_action',
-            diagnostics={'adapter': adapter_ref, 'backend': 'hardcoded'},
+            diagnostics={'adapter': adapter_ref, 'backend': spec.get('backend', 'hardcoded')},
         )
 
     def _factory_insert_rl_action(
@@ -391,7 +395,9 @@ class LocalSkillExecutor:
                 reason='adapter_returned_no_action',
                 diagnostics={**probe, 'fallback': spec.get('fallback', 'native_phase_policy')},
             )
-        return LocalSkillResult(action=action, consumed=True, status='active', reason='adapter_action', diagnostics=probe)
+        return LocalSkillResult(
+            action=action, consumed=True, status='active', reason='adapter_action', diagnostics=probe
+        )
 
     @staticmethod
     def _requires_success(spec: dict) -> bool:
@@ -420,8 +426,9 @@ class LocalSkillExecutor:
             return None
 
         lookup = getattr(task, '_attachment_for', None)
-        attachment_state = (lookup(held_object, robot_name) if callable(lookup)
-                            else getattr(task, '_attachments', {}).get(held_object))
+        attachment_state = (
+            lookup(held_object, robot_name) if callable(lookup) else getattr(task, '_attachments', {}).get(held_object)
+        )
         if isinstance(attachment_state, dict) and attachment_state.get('robot_name') == robot_name:
             return None
 

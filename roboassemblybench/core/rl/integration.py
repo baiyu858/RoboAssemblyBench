@@ -11,6 +11,7 @@ from .control import (
     validate_torque_hard_limit,
 )
 from .recipe import (
+    COMPLIANT_SKILL,
     apply_released_friction,
     apply_released_pose_tolerances,
     replace_insertion,
@@ -28,6 +29,7 @@ def configure_full_flow(
     retreat_control=None,
     released_rotation_tolerance=None,
     released_pose_tolerances=None,
+    released_axial_rotation=None,
     released_friction=None,
     torque_soft_limit=None,
     torque_hard_limit=None,
@@ -53,6 +55,8 @@ def configure_full_flow(
         settings['released_rotation_tolerance'] = released_rotation_tolerance
     if released_pose_tolerances is not None:
         settings['released_pose_tolerances'] = released_pose_tolerances
+    if released_axial_rotation is not None:
+        settings['released_axial_rotation'] = released_axial_rotation
     if released_friction is not None:
         settings['released_friction'] = released_friction
     if torque_hard_limit is not None:
@@ -103,23 +107,31 @@ class InsertionPolicyAdapter:
         self.bridge_factory = bridge_factory
 
     def act(self, *, task, robot_name, checkpoint_path, skill_spec=None, **kwargs):
-        from .ppo import load_policy
-
         spec = skill_spec or {}
         if not spec.get('binding'):
             raise ValueError('Insertion policy requires an explicit task binding')
         binding = InsertionTask.from_dict(spec['binding'])
         if robot_name not in {r for r, _ in binding.participants}:
             raise ValueError('Robot is not a participant in this insertion')
-        key = (checkpoint_path, repr(binding.policy_contract()))
-        if key not in self.models:
-            expected = spec.get('checkpoint_sha256')
-            if expected and hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest() != expected:
-                raise ValueError('Recipe insertion checkpoint_sha256 mismatch')
-            model, config = load_policy(checkpoint_path, binding=binding)
-            if spec.get('controller_config') is not None and spec['controller_config'] != asdict(config):
-                raise ValueError('Recipe and checkpoint insertion controller configurations differ')
-            self.models[key] = (model, config)
+        compliant = spec.get('name') == COMPLIANT_SKILL
+        skill_name = COMPLIANT_SKILL if compliant else 'contact_insert_rl'
+        if compliant:
+            config_fields = spec.get('controller_config', {})
+            key = (skill_name, repr(config_fields))
+            if key not in self.models:
+                self.models[key] = (None, InsertionConfig(**config_fields))
+        else:
+            key = (checkpoint_path, repr(binding.policy_contract()))
+            if key not in self.models:
+                from .ppo import load_policy
+
+                expected = spec.get('checkpoint_sha256')
+                if expected and hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest() != expected:
+                    raise ValueError('Recipe insertion checkpoint_sha256 mismatch')
+                model, config = load_policy(checkpoint_path, binding=binding)
+                if spec.get('controller_config') is not None and spec['controller_config'] != asdict(config):
+                    raise ValueError('Recipe and checkpoint insertion controller configurations differ')
+                self.models[key] = (model, config)
         model, config = self.models[key]
         soft_limit = effective_torque_soft_limit(
             spec.get('torque_soft_limit'), getattr(model, 'torque_soft_limit', None), config
@@ -150,6 +162,9 @@ class InsertionPolicyAdapter:
             completion_steps,
         )
         if session_key not in self.sessions:
+            from .physics_contract import require_physics_contract
+
+            require_physics_contract(task, getattr(model, 'physics_contract', None))
             bridge = None if self.bridge_factory is None else self.bridge_factory(task, binding)
             self.sessions = {
                 session_key: dict(
@@ -176,7 +191,7 @@ class InsertionPolicyAdapter:
             for robot, _ in binding.participants:
                 task.mark_local_skill_complete(
                     robot_name=robot,
-                    skill_name='contact_insert_rl',
+                    skill_name=skill_name,
                     detail=dict(
                         scope='local_held_seating',
                         benchmark_success=False,
@@ -189,7 +204,9 @@ class InsertionPolicyAdapter:
                 )
             return controller.last_actions[robot_name]
         step = int(task.step_counter)
-        if session['decision_step'] is None or step - session['decision_step'] >= config.decimation:
+        if model is not None and (
+            session['decision_step'] is None or step - session['decision_step'] >= config.decimation
+        ):
             controller.set_action(model.act(sample['observation']))
             session['decision_step'] = step
         return controller.tick()[robot_name]

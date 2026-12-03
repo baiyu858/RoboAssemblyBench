@@ -83,6 +83,7 @@ def parse_args():
     p.add_argument('--stage', help='Insertion stage/part key from the recipe')
     p.add_argument('--through-stage', help='Resume through this later insertion stage, preserving intermediate support')
     p.add_argument('--binding', type=Path, help='Explicit InsertionTask JSON for a custom task')
+    p.add_argument('--flow-snapshot', type=Path, help='Resume a real physical flow before capturing an insertion entry')
     for field in ('snapshot', 'qualification', 'checkpoint', 'output-dir'):
         p.add_argument('--' + field, type=Path)
     p.add_argument('--steps', type=int, default=2048, help='Policy decisions, not physics steps')
@@ -96,6 +97,8 @@ def parse_args():
         p.error('--steps and --episodes must be positive')
     if a.through_stage is not None and (a.mode != 'resume' or not a.recipe):
         p.error('--through-stage requires --mode resume and --recipe')
+    if a.flow_snapshot is not None and a.mode != 'capture':
+        p.error('--flow-snapshot requires --mode capture')
     if a.mode in ('capture', 'full') and not a.recipe:
         p.error('--recipe is required')
     if a.mode not in ('capture', 'full') and (not a.snapshot or not a.snapshot.is_file()):
@@ -104,7 +107,7 @@ def parse_args():
         p.error('A trained --checkpoint is required')
     if a.mode == 'train' and (not a.qualification or not a.qualification.is_file()):
         p.error('A passing --qualification is required')
-    for field in ('snapshot', 'qualification', 'checkpoint', 'binding'):
+    for field in ('snapshot', 'qualification', 'checkpoint', 'binding', 'flow_snapshot'):
         path = getattr(a, field)
         if path:
             if not path.is_file():
@@ -131,6 +134,8 @@ def worker(a):
             output_dir=a.output_dir,
             seed=a.seed,
             layout_seed=a.layout_seed,
+            record_video=a.video,
+            flow_snapshot=a.flow_snapshot,
         )
         return
     if a.mode == 'full':
@@ -220,11 +225,9 @@ def worker(a):
             env.reset()
             settings = env.snapshot.get('stage_settings', {})
             if a.recipe:
-                settings = (
-                    load_task_recipe(a.recipe)
-                    .get('precision_insertion_resolved', {})
-                    .get(env.binding.stage_id, settings)
-                )
+                from .capture import requested_stage_settings
+
+                settings = requested_stage_settings(load_task_recipe(a.recipe), env.binding.stage_id)
             configure_full_flow(
                 env.task.cfg,
                 a.checkpoint,
@@ -233,9 +236,11 @@ def worker(a):
                 retreat_control=settings.get('retreat_control'),
                 released_rotation_tolerance=settings.get('released_rotation_tolerance'),
                 released_pose_tolerances=settings.get('released_pose_tolerances'),
+                released_axial_rotation=settings.get('released_axial_rotation'),
                 released_friction=settings.get('released_friction'),
                 torque_soft_limit=settings.get('torque_soft_limit'),
                 torque_hard_limit=settings.get('torque_hard_limit'),
+                torque_relief=settings.get('torque_relief'),
                 axis_alignment=settings.get('axis_alignment'),
             )
             task = env.task
@@ -259,11 +264,15 @@ def worker(a):
                 if task.failed or task.success:
                     break
                 env._physics_step(policy.act(task))
+                if task.step_counter % 480 == 0:
+                    print(f'[insertion-resume] step={task.step_counter} phase={task.phase}', flush=True)
             metrics = task.calculate_metrics()
             passed = resumed_insertion_passed(metrics, end_binding.settle_phase)
-            from .flow import save_flow_snapshot
+            from .flow import save_resume_snapshot
 
-            save_flow_snapshot(task, a.output_dir / 'continuation_snapshot.json', resume_phase=end_binding.settle_phase)
+            save_resume_snapshot(
+                task, a.output_dir, settle_phase=end_binding.settle_phase, passed=passed, metrics=metrics
+            )
             (a.output_dir / 'insertion_resume_results.json').write_text(
                 json.dumps(
                     dict(
@@ -303,7 +312,13 @@ def worker(a):
                 state['source_controller'] = 'zero_residual_geometric_guide_and_admittance; training_state_only'
                 (a.output_dir / 'seated_flow_snapshot.json').write_text(json.dumps(state, default=json_value, indent=2))
             return
-        if a.mode in ('validate', 'pipeline'):
+        if a.mode == 'pipeline' and a.qualification is not None:
+            qualification = a.output_dir / 'qualification.json'
+            qualification.write_bytes(a.qualification.read_bytes())
+            (a.output_dir / 'qualification_source.json').write_text(json.dumps(dict(path=str(a.qualification))))
+            # train() checks the exact snapshot hash, controller and physical
+            # guards again before reusing a recorded qualification.
+        elif a.mode in ('validate', 'pipeline'):
             qualification = a.output_dir / 'qualification.json'
             report = qualify(
                 env,
@@ -333,6 +348,8 @@ def worker(a):
         model, config = load_policy(checkpoint, binding=env.binding)
         if config != env.config:
             raise ValueError('Checkpoint and environment controller configurations differ')
+        if model.physics_contract is not None and model.physics_contract != env.physics_contract:
+            raise ValueError('Checkpoint and environment physics contracts differ')
         from .control import effective_torque_soft_limit
 
         env.torque_soft_limit = effective_torque_soft_limit(
